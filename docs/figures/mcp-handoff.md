@@ -1,6 +1,6 @@
 # MCP 授权与逐步交接
 
-用户在工作台发起交接。交接码一次有效，绑定当前步骤。服务只向获得该次运行授权的连接返回对应内容。
+仅适用于使用 `--external-executors` 启动的工作台。用户在工作台发起交接，单次有效的交接码绑定当前步骤。详见 [MCP 接入说明](../mcp.md)。
 
 ```mermaid
 sequenceDiagram
@@ -30,4 +30,4 @@ sequenceDiagram
     User->>App: 可随时撤销后续访问
 ```
 
-[查看静态图](mcp-handoff.png) · [下载 Mermaid 源文件](mcp-handoff.mmd) · [返回图表目录](README.md)
+[查看静态图](mcp-handoff.png) · [下载 Mermaid 源文件](mcp-handoff.mmd) · [返回 MCP 文档](../mcp.md)

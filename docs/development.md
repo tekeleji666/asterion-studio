@@ -1,41 +1,145 @@
 # 开发与集成
 
-[项目首页](../README.md) · [架构说明](architecture.md) · [任务格式](tasks.md) · [插件接口](plugins.md)
+[项目首页](../README.md) · [API 配置](connections.md) · [任务格式](tasks.md) · [架构说明](architecture.md) · [验收插件](plugins.md)
+
+标准工作台负责连接模型服务、执行任务和保存结果。业务程序通过本机 REST 接口提交任务。**密钥只在工作台管理**，请勿将密钥写入任务包、客户端代码、提交请求头或日志。
 
 ## 通过 Python 接入
 
-`Workflow` 提供独立于服务商的状态机。它负责构造下一步请求、执行本机规则、记录版本和选优。调用方可以把每一步交给不同的执行器。创建对象不会启动网页服务或发起网络请求。
+先启动工作台，在「API 配置」中保存服务地址、协议、模型和密钥。确认浏览器里打开的是自己的工作区，默认地址为 `http://127.0.0.1:8787`。自定义端口时需同步修改下方的 `BASE`。所有 `/api/` 请求都要带 `X-Asterion: 1`。工作台只接受本机访问，浏览器请求还须同源。请勿将端口转发到公网。
 
-下面的函数接收一个任务文件路径、一个由调用方实现的 `dispatch` 函数以及可选的本机检查函数。`dispatch` 接收 `Turn` 对象并返回对应步骤的文本。调用方控制是否联网、身份凭据和运行环境。
+| 步骤 | 本机请求 | 需要核对的内容 |
+| --- | --- | --- |
+| 导入 | `POST /api/import?filename=…` | 请求体直接传文件字节，返回规范化的任务对象。已有完整任务对象时可跳过 |
+| 预览 | `POST /api/preview` | 直接提交任务对象。`first`、`system`、`content` 描述第一次请求，`max_calls` 是初次运行的请求上限 |
+| 确认 | `GET /api/settings` | 读取完整 `endpoint`、协议及角色模型。`ready` 只表示已配置凭据，连通性需另行核验 |
+| 提交 | `POST /api/runs` | 用户同意后发送预览时的同一任务对象及已确认的请求头。HTTP 202 返回运行 `id` |
+| 查询 | `GET /api/runs/{uid}` | 根据 `status`、`candidate_round` 和对应版本的 `ok` 决定能否取用 `output` |
+
+导入、预览、读取配置和查询结果都不会请求模型。**提交后会向所选服务商发送任务和材料，可能产生费用。** 直接生成最多请求一次。迭代模式包含一次规划和每轮各一次生成、复核，后续请求还会带入所需的历史结果和反馈。
+
+### 提交与取回成品
+
+把以下代码保存为 `send_task.py`，在安装了本项目的 Python 环境执行 `python send_task.py task.json`。传入自己的[任务文件或任务包](tasks.md)。这段代码适用于无需额外验收插件的任务。预览包含原始材料，请在私密终端中核对，避免将输出写入共享日志。
 
 ```python
+import argparse
+import json
+import re
+import secrets
+import sys
+import time
 from pathlib import Path
-from asterion import Workflow, import_task
+
+import httpx
+
+BASE = "http://127.0.0.1:8787"
 
 
-def execute(path, dispatch, validators=None):
-    source = Path(path)
-    task = import_task(source.name, source.read_bytes())
-    workflow = Workflow(task, validators=validators)
-    while turn := workflow.next_turn():
-        output = dispatch(turn)
-        workflow.submit(turn, output)
-    return workflow.best, workflow.versions
+def submit(client, source):
+    response = client.post("/api/import", params={"filename": source.name}, content=source.read_bytes())
+    task = response.raise_for_status().json()
+    preview = client.post("/api/preview", json=task).raise_for_status().json()
+    settings = client.get("/api/settings").raise_for_status().json()
+    if not settings["ready"]:
+        raise SystemExit("请先到工作台保存 API 配置和密钥。")
+
+    headers = {
+        "X-Engine": "api",
+        "X-Endpoint": settings["endpoint"],
+        "X-Model": settings["model"],
+        "X-Plan-Model": settings["planner_model"] or settings["model"],
+        "X-Review-Model": settings["reviewer_model"] or settings["model"],
+    }
+    print("接收地址", headers["X-Endpoint"], settings["protocol"])
+    print("生成模型", headers["X-Model"])
+    if task["mode"] == "review":
+        print("规划模型", headers["X-Plan-Model"], "复核模型", headers["X-Review-Model"])
+    print("首个请求", json.dumps(preview, ensure_ascii=False, indent=2))
+    print(f"将发送任务和 {len(task['files'])} 份材料，最多请求模型 {preview['max_calls']} 次。")
+    if not sys.stdin.isatty():
+        raise SystemExit("请在交互式终端中确认提交。")
+    if input("服务商可能计费，输入 SEND 确认提交，其他输入取消。").strip() != "SEND":
+        raise SystemExit("已取消，未提交任务。")
+
+    uid = secrets.token_hex(16)
+    headers["Idempotency-Key"] = uid
+    print(f"运行标识 {uid}，可单独查询 python send_task.py --read {uid}", flush=True)
+    response = client.post("/api/runs", json=task, headers=headers).raise_for_status()
+    if response.status_code != 202 or response.json().get("id") != uid:
+        raise SystemExit("提交回执异常，请先用运行标识查询。")
+    return uid
+
+
+def read_result(client, uid):
+    if not re.fullmatch(r"[a-f0-9]{32}", uid):
+        raise SystemExit("请传入 32 位小写十六进制运行标识。")
+    print(f"{BASE}/#runs/{uid}")
+    while True:
+        run = client.get(f"/api/runs/{uid}").raise_for_status().json()
+        if run["status"] != "running":
+            break
+        time.sleep(2)
+
+    print(run["status"], "模型请求次数", run["requests"])
+    number = run["candidate_round"]
+    if run["status"] != "completed" or not number:
+        raise SystemExit("请在工作台检查运行记录、错误或待确认条款。")
+    version = run["versions"][number - 1]
+    if version["round"] != number or not version["ok"]:
+        raise SystemExit("该版本尚未通过验收。")
+    path = Path(f"{uid}-r{number}.txt")
+    with path.open("x", encoding="utf-8", newline="") as dest:
+        dest.write(version["output"])
+    print("成品已保存到", path)
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("file", nargs="?", type=Path)
+parser.add_argument("--read", metavar="ID")
+args = parser.parse_args()
+if (args.file is None) == (args.read is None):
+    parser.error("请选择任务文件或 --read ID 其中一项。")
+
+with httpx.Client(
+    base_url=BASE, headers={"X-Asterion": "1"}, trust_env=False, follow_redirects=False, timeout=30
+) as client:
+    read_result(client, args.read if args.read is not None else submit(client, args.file))
 ```
 
-- `turn.phase` 取 `plan`、`write` 或 `review`。规划时 `turn.round` 为 0，生成和复核从第 1 轮开始。
-- `turn.system` 为该步骤的系统要求，`turn.content` 为用户消息，内容是 JSON 字符串。请把两者分开传递。
-- 规划步骤要求只返回一个含 `plan_steps` 字符串数组的 JSON 对象，写 1 至 6 个步骤。SDK 也接受最多 6 行的纯文本计划。生成步骤返回成品文本。复核步骤返回 JSON 对象，包含 `verdicts` 布尔数组、非空 `summary` 字符串和 `suggestion` 字符串。布尔数组与验收标准等长且顺序一致。标准为空时，按默认要求给出一个判断。
-- `submit` 只接受当前步骤对象。无效响应会抛出 `asterion.Issue`，保留当前步骤。调用方自行决定是否重试。`next_turn()` 返回 `None` 表示没有后续执行步骤，仍需检查推荐版本的状态。
-- `workflow.best` 在没有完整评估过的版本时为 `None`。有候选时，先看 `best["ok"]` 再使用 `best["output"]`。`versions` 包含每轮的输出、本机检查与复核结果。读取时返回副本。
-- `validators` 是检查名称到 Python 函数的映射。每个函数接收任务的独立副本和输出文本，严格返回 `bool`。函数只由调用方注册，不写进任务包，也不会通过网页自动加载。
-- `Workflow` 只维护当前进程的状态。网页的并发限制、持久化、停止和断点恢复由 `Worker` 与 `Store` 管理。
-- `workflow.inspect_output(text)` 返回本机检查报告。`passed` 只涵盖程序规则，`unchecked` 是程序未能核实的标准。迭代复核时检查 `best["effective"]`，其中 `None` 表示仍需人工处理。
-- 配置 [`DataRule`](tasks.md#从材料复算) 后，`workflow.preview_correction(text)` 返回 `paths`、修正后的 `output` 和复查 `report`。只在副本中修改已测量的单值字段，无法安全改善时抛出 `Issue`。此操作可以运行已注册的本机插件并记录工具调用，不会提交当前步骤或创建候选。
+终端断开或按 Ctrl+C 会停止查询，已受理的任务仍可继续运行。再次查询时使用脚本打印的 `python send_task.py --read ID`，将 `ID` 换成运行标识。这个入口只读取运行记录。输出文件以独占方式新建，已有同名文件时会保留原件。
 
-需要同一套数据预处理、评估或求解逻辑在网页运行时，参阅[插件接口](plugins.md)。如果已在使用具备编排能力的客户端，可以通过 [MCP 工具](mcp.md) 直接交接每一轮。另见 [任务格式与结构约束](tasks.md)。
+### 确认范围和重复提交
+
+- `X-Endpoint` 使用工作台返回的完整请求地址。生成模型填入 `X-Model`。规划和复核未单独指定时沿用生成模型。服务端会核对提交时的地址及所用角色模型，配置发生冲突时应重新预览并确认。
+- 需要[验收插件](plugins.md)时，从 `GET /api/extensions` 的 `extensions` 列表读取 `id`。提交前向用户展示插件和版本，取得其读取任务及结果的许可，再将 `X-Extension` 设为所选 `id`。任务文件本身不能加载插件。
+- 为每次新提交生成一个 `Idempotency-Key`，发送前保存它。上面的脚本将其打印到终端，正式集成时建议把标识存入业务记录。断线先查询该标识，切勿直接重新运行提交脚本。确需重发时使用原标识、原任务和原执行配置。只要原记录还在，工作台就返回原 ID。删除记录后再次使用原标识会创建新任务。
+- HTTP 403 先查本机地址、来源和请求头，409 核查配置、提交标识或并发任务，413 检查请求大小和传输方式，422 核查任务和配置。上传文件上限为 1,500,000 字节，写请求上限为 2,000,000 字节，不支持分块上传。模型执行失败也可能发生在返回 202 之后，请查运行记录的 `error`。
+
+## 运行状态与修订
+
+`GET /api/runs/{uid}` 的 `stage` 表示当前步骤，`requests` 记录已发起的模型请求次数。`missing_usage` 大于零时，`tokens` 未覆盖全部用量。`best` 是当前排名最高的轮次。`candidate_round` 是当前需要查看的轮次，从 1 开始，待确认时两者可能不同。自主迭代的每轮决策保存在 `versions` 中的 `iteration` 字段，详见[停止规则](tasks.md#自主迭代)。
+
+| `status` | 下一步 |
+| --- | --- |
+| `running` | 间隔查询。主动停止用 `POST /api/runs/{uid}/stop`，已发出的请求仍可能计费 |
+| `completed` | 检查对应版本的 `ok` 后取出 `output`。按业务要求处理仍需人工判断的条款 |
+| `needs_review` | 回工作台检查未满足项及复算分歧。符合修订条件时可按下方说明追加一轮 |
+| `cancelled`、`failed`、`interrupted` | 先查停止或失败原因，用户重新确认后可用 `POST /api/runs/{uid}/resume` 从检查点继续，请求体留空 |
+
+继续和修订均须使用原地址、协议、角色模型和插件，重新传入上文的执行配置请求头。`Idempotency-Key` 只适用于新建运行。工作台保存每步进度，无法保证断线前服务商尚未处理请求。继续前请核对已有用量，避免自动重试。
+
+`POST /api/runs/{uid}/revise` 仅适用于 `mode=review`、状态为 `needs_review` 且仍有剩余轮次的任务。显式传入 `X-Engine: api`，请求体含以下字段。
+
+- `round` 选择尚未通过验收的轮次，`version_count` 填写当前版本总数。建议同时把运行记录的 `updated` 传给 `expected_updated`，防止使用过期数据。
+- `feedback` 填写 1 至 1,500 字的修改要求。可选的 `preserve` 为需保留的 JSON Pointer 数组，`max_chars` 把字符串字段路径映射到 1 至 120,000 的字符上限。空路径代表根。两组路径各限 24 项，所有路径都不能重复或相互包含。
+- 修订只追加一轮生成与复核，计入原任务的轮数上限。收到 202 后继续查询同一运行标识。
 
 ## 只解析、校验或导出
+
+`POST /api/evaluate` 的 JSON 请求体包含任务对象 `task` 和成品文本 `output`。`passed` 只涵盖程序检查，`unchecked` 列出仍需核实的条款。`POST /api/export` 默认导出不含材料的 ZIP，明确传入 `?materials=true` 才附带材料。
+
+也可以在 Python 进程中使用同一套解析和检查函数，不创建运行记录。
 
 ```python
 from asterion import Task, check, export_task, preview
@@ -50,7 +154,7 @@ def inspect_result(instructions, output, **rules):
     }
 ```
 
-`export_task` 返回 ZIP 字节串。Python 和命令行打包默认保留材料。网页下载默认排除材料。对外提供任务包前请检查标题、说明、规则和附件。
+`export_task` 返回 ZIP 字节串，默认保留材料。上面的函数显式排除材料。对外提供任务包前请检查标题、说明、规则和附件。
 
 ## 源码结构
 
@@ -68,18 +172,8 @@ def inspect_result(instructions, output, **rules):
 | `asterion/worker.py` | 启动、取消、用量统计、步骤检查点 |
 | `asterion/storage.py` | 工作区数据库、版本冲突和中断标记 |
 | `asterion/app.py`、`asterion/service.py` | 本机 HTTP 服务、来源检查与启动控制 |
+| `asterion/submit.py` | 工作区核验、发送确认和提交标识 |
 | `asterion/web/` | 前端静态资源，无单独构建步骤 |
-
-## 交接、修订与重试
-
-- 新任务如需自主迭代，使用 `Task(instructions=description, strategy="adaptive", rounds=8, patience=3)`。完成每轮评估后，`workflow.versions[-1]["iteration"]` 记录当时的 `action`、`reason`、`change`、`best_round`、`previous_best_round`、`anchor_round` 和 `stale`。首轮为 `baseline`。`small_gain` 表示改进未达设定阈值。后续人工确认将重算最佳版本，保留当时的决策记录。`solve` 命令的 `iterations` 按评估顺序返回这些记录。
-- 自主迭代允许复核者附上 `next_action`。`complete` 和 `revise` 为参考，只有 `blocked` 同时给出非空的 `suggestion`，本机检查通过、没有复算分歧且仍有未解决的主观条款、没有合格版本时，才可停下等待补充信息。复核者无法凭建议更改指标、放宽验收或越过预算。显式修订只运行一轮。
-- 长任务向生成角色传入选定的参考版本，并从最近 6 轮和最佳版本中提取其他轮次的反馈。本机完整历史和最终排名仍覆盖所有版本。复核未完成时没有本轮决策。请求失败后从已保存的步骤继续，手动重试不增加已完成的轮数。
-- `Workflow.stop_reason` 在运行中为 `None`，停止原因见 [MCP 结果字段](mcp.md#核对交付依据)。`review` 的答复除 `verdicts`、`summary`、`suggestion` 外还可提供等长的 `notes` 字符串数组，每条保留前 500 字。复算分歧、人工裁定或相反判断涉及的建议不会作为有效分项建议再交给下一轮。
-- 使用网页服务时，所有请求限定在同一台电脑和同一工作区，使用 `X-Asterion: 1`。`POST /api/runs` 可带 `Idempotency-Key`，值是 32 位小写十六进制随机标识。工作台会为每次确认生成一个标识。原记录仍在时，使用同一标识、同一任务和执行配置重试会返回原运行 ID。更改内容或配置会返回冲突。删除记录后该标识不再保留。外部服务已收到但尚未返回的请求仍可能计费。
-- `POST /api/runs/{uid}/revise` 需显式提供原 `X-Engine`（`manual` 或 `api`）和相同插件。API 执行还需匹配原地址、协议及角色模型。请求体用 `round` 选择版本，用 `version_count` 和可选的 `expected_updated` 防止旧页面提交。`feedback` 为 1 至 1,500 字明确要求。可选 `preserve` 是 JSON Pointer 数组，`max_chars` 把字符串字段的路径映射为 1 至 120,000 的正整数。空路径代表根。此接口仅追加一次生成与复核，仍计入原轮数上限。
-- 用户主动修订、末轮触发人工确认或请求补充信息后，`candidate_round` 可以指向需要处理的最新版本，`best` 始终表示当前规则排名。使用任何成品前须核对该版本 `ok`。任务保留原先的排名与各轮判断。
-- 每步成功保存后才进入后续处理。手动答复在返回接收回执前已绑定步骤并写入检查点。模型答复通过结构校验后，会先保存再应用。工作区断电、磁盘持续不可写或服务商已处理却未返回时，无法保证调用只发生一次。
 
 ## 测试与打包
 
@@ -95,12 +189,12 @@ python -m build --wheel
 
 安装 `python -m pip install -e ".[dev,mcp]"` 可以同时运行可选的 MCP 集成测试。该测试启动独立工作区和真实的 stdio 子进程，分别检查新建、接手、分页、重复提交与撤销。
 
-浏览器检查为可选项，使用临时目录、进程内模型替身和独立的回环端口。测试不需要密钥。
+可选浏览器测试使用临时工作区和独立的本机端口，覆盖 API 配置、提交确认、版本查看和迭代控制。无需提供个人密钥。
 
 ```bash
 python -m pip install -e ".[browser]"
 python -m playwright install chromium
-python -m pytest -q tests/browser_smoke.py tests/browser_iteration.py tests/browser_adaptive.py
+python -m pytest -q tests/browser_api.py tests/browser_smoke.py tests/browser_iteration.py tests/browser_adaptive.py
 ```
 
 已安装 Chrome 时，可在运行浏览器测试前设置 `ASTERION_TEST_BROWSER=chrome`，跳过下载 Chromium。使用 PowerShell 时执行 `$env:ASTERION_TEST_BROWSER = "chrome"`。
@@ -115,7 +209,7 @@ python -m pytest -q -o "python_files=test_*.py browser_*.py" tests
 
 前端随附 [jsdiff](https://github.com/kpdecker/jsdiff) 的 `diffChars` 与 `diffLines`。对比使用已保存的成品原文，始终保留未格式化的数字和转义符。浏览器对短文本按字符比较，必要时转为逐行比较。JSON 还会按路径列出前 24 处字段变化，数组按下标匹配，字段值保留数字和字符串原文。成品原文始终可区分。另用十进制数值和有类型的 JSON 结构识别等价方案，只在指定数组路径忽略元素顺序。为控制耗时，大规模改写只提示成品不同，并保留两个版本供核对。切换版本不会请求模型。
 
-只有更新该依赖时才需要 Node.js。请在新的临时目录安装 `npm install --ignore-scripts --save-exact diff@10.0.1 esbuild@0.27.3`。新建 `entry.mjs`，内容为 `export { diffChars, diffLines } from "diff"`，执行以下命令。
+更新此依赖时需要 Node.js。请在新的临时目录安装 `npm install --ignore-scripts --save-exact diff@10.0.1 esbuild@0.27.3`。新建 `entry.mjs`，内容为 `export { diffChars, diffLines } from "diff"`，执行以下命令。
 
 ```bash
 npx --no-install esbuild entry.mjs --bundle --format=esm --platform=neutral --tree-shaking=true --outfile=jsdiff.js

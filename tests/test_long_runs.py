@@ -16,8 +16,14 @@ MANUAL = {"X-Engine": "manual"}
 
 
 @asynccontextmanager
-async def studio(home, handler=disabled, *, extensions=()):
-    app = create_app(home, transport=httpx.MockTransport(handler), env={}, extensions=extensions)
+async def studio(home, handler=disabled, *, extensions=(), external_executors=False):
+    app = create_app(
+        home,
+        transport=httpx.MockTransport(handler),
+        env={},
+        extensions=extensions,
+        external_executors=external_executors,
+    )
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -106,7 +112,7 @@ def test_stalled_run_can_be_decided_and_revised_beyond_round_four(tmp_path):
     }
 
     async def scenario():
-        async with studio(tmp_path) as (c, settled):
+        async with studio(tmp_path, external_executors=True) as (c, settled):
             row = await settled(await c.post("/api/runs", json=task, headers=MANUAL))
             path = "/api/runs/" + row["id"]
             row = await settled(await hand_in(c, row, "核对时区"))
@@ -148,7 +154,7 @@ def test_optimize_still_uses_all_rounds_when_every_candidate_passes(tmp_path, ro
     task = {"instructions": "给出方案", "strategy": "optimize", "rounds": rounds}
 
     async def scenario():
-        async with studio(tmp_path, extensions=[extension]) as (c, settled):
+        async with studio(tmp_path, extensions=[extension], external_executors=True) as (c, settled):
             done = await settled(await c.post("/api/runs", json=task, headers=headers))
             assert done["status"] == "completed" and done["stop_reason"] == "budget"
             assert len(done["versions"]) == rounds and all(v["ok"] for v in done["versions"])

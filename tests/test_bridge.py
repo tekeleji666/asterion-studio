@@ -25,7 +25,17 @@ def workspace(tmp_path):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASTERION_")}
-    cli = [sys.executable, "-m", "asterion", "serve", "--port", str(port), "--home", str(home)]
+    cli = [
+        sys.executable,
+        "-m",
+        "asterion",
+        "serve",
+        "--external-executors",
+        "--port",
+        str(port),
+        "--home",
+        str(home),
+    ]
     job = subprocess.Popen(cli, env=env, cwd=ROOT)
     try:
         for _ in range(100):

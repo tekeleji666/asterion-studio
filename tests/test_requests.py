@@ -23,7 +23,7 @@ def test_same_launch_key_in_progress_and_after_restart(tmp_path):
         data = {"instructions": "小结", "mode": "direct"}
         path = "/api/runs"
         headers = {**HEADERS, "Idempotency-Key": KEY}
-        async with workspace(tmp_path, handler) as c:
+        async with workspace(tmp_path, handler, external_executors=True) as c:
             await c.put("/api/settings", json=CONFIG)
             initial = await c.post(path, headers=headers, json=data)
             assert initial.status_code == 202
@@ -54,7 +54,7 @@ def test_same_launch_key_in_progress_and_after_restart(tmp_path):
 
 def test_distinguish_types_and_manual_launch_without_key(tmp_path):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             path = "/api/runs"
             manual = {"X-Engine": "manual"}
             headers = {**manual, "Idempotency-Key": KEY}

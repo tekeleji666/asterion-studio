@@ -856,3 +856,37 @@ dialog.wide:has(#comparison) {
     padding: 8px 6px;
   }
 }
+
+#request-log ol {
+  max-height: 380px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+#request-log li {
+  display: block;
+  padding: 8px 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#request-log li + li {
+  border-top: 1px solid var(--line);
+}
+#request-log li div:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+#request-log li b {
+  color: var(--ink);
+  font-weight: 600;
+}
+#request-log small {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#request-log .call-model {
+  font-family: var(--mono);
+  font-size: 12px;
+  margin: 2px 0;
+}

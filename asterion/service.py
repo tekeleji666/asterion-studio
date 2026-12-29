@@ -13,7 +13,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import HTTPException as RequestError
-from fastapi import Request
+from fastapi import Request, Response
 
 from .app import create_app, local_home
 
@@ -21,8 +21,9 @@ FILENAME = "service.json"
 
 
 class Control:
-    def __init__(self, port):
+    def __init__(self, port, *, external_executors=False):
         self.port = port
+        self.external_executors = external_executors
         self.token = secrets.token_urlsafe(32)
         self.server = None
 
@@ -42,17 +43,20 @@ class Control:
             marker.unlink(missing_ok=True)
             temporary.unlink(missing_ok=True)
 
-    async def handle(self, request: Request):
+    async def handle(self, request: Request, response: Response):
         provided = request.headers.get("x-workspace-token", "")
         if not secrets.compare_digest(provided.encode(), self.token.encode()):
             raise RequestError(403, "请通过工作区命令行操作服务。")
+        response.headers["X-External-Executors"] = "1" if self.external_executors else "0"
         if request.method == "POST":
             self.server.should_exit = True
         return {"ok": True}
 
 
-def contact(home: Path, *, stop=False, port=None):
+def contact(home: Path, *, stop=False, port=None, external_executors=None):
     """Contact a running workspace over loopback. Never use a proxy or redirect."""
+    if stop and external_executors is not None:
+        raise ValueError("Select an execution mode only for a service probe.")
     try:
         data = json.loads((home / FILENAME).read_text(encoding="utf-8"))
         if port is not None and data["port"] != port:
@@ -69,6 +73,11 @@ def contact(home: Path, *, stop=False, port=None):
                 headers={"X-Asterion": "1", "X-Workspace-Token": data["token"]},
             )
             result = connection.getresponse()
+            if external_executors is not None:
+                # Pre-1.4 services allowed all execution modes. Never reuse them implicitly.
+                expected = "1" if external_executors else "0"
+                if result.getheader("X-External-Executors") != expected:
+                    return False
             return result.status == 200 and json.loads(result.read(100)) == {"ok": True}
         finally:
             connection.close()
@@ -76,33 +85,37 @@ def contact(home: Path, *, stop=False, port=None):
         return False
 
 
-def wait_and_open(home, port, url):
+def wait_and_open(home, port, url, external_executors):
     for _ in range(60):
-        if contact(home, port=port):
+        if contact(home, port=port, external_executors=external_executors):
             with suppress(webbrowser.Error):
                 webbrowser.open(url)
             return
         time.sleep(0.2)
 
 
-def serve(port, folder, launch_browser, modules=()):
+def serve(port, folder, launch_browser, modules=(), *, external_executors=False):
     import threading
 
     url = f"http://127.0.0.1:{port}"
     home = Path(folder).expanduser() if folder else local_home()
     if launch_browser and contact(home, port=port):
+        if not contact(home, port=port, external_executors=external_executors):
+            raise SystemExit("已有服务的执行模式不同或版本较旧。请先停止原服务后再启动。")
         if modules:
             raise SystemExit("已有服务正在运行，请先停止原服务再变更插件配置。")
         print(f"Asterion Studio   {url}", flush=True)
         webbrowser.open(url)
         return
-    control = Control(port)
-    app = create_app(home, control=control, modules=modules)
+    control = Control(port, external_executors=external_executors)
+    app = create_app(home, control=control, modules=modules, external_executors=external_executors)
     app.add_api_route("/api/service", control.handle, methods=["GET", "POST"])
     cfg = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, proxy_headers=False)
     control.server = uvicorn.Server(cfg)
     if launch_browser:
-        threading.Thread(target=wait_and_open, args=(home, port, url), daemon=True).start()
+        threading.Thread(
+            target=wait_and_open, args=(home, port, url, external_executors), daemon=True
+        ).start()
     print(f"Asterion Studio   {url}", flush=True)
     control.server.run()
 

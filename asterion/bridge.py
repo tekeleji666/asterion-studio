@@ -183,6 +183,10 @@ class Bridge:
                 response = (
                     await client.get(path) if payload is None else await client.post(path, json=payload)
                 )
+                if response.status_code == 403:
+                    raise ToolError(
+                        "Workspace access denied. MCP handoffs require serve --external-executors."
+                    )
                 if response.status_code in (404, 409, 422):
                     raise ToolError(response.json()["detail"])
                 response.raise_for_status()

@@ -38,7 +38,7 @@ async def seed(c, task=TASK):
 
 def test_explicit_feedback_round_trip(tmp_path):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             join = (await c.post("/api/bridge/start", json=TASK)).json()
             uid = join["id"]
             path = "/api/runs/" + uid
@@ -92,7 +92,7 @@ def test_explicit_feedback_round_trip(tmp_path):
             assert REASON not in current["handoff"]["content"] and "stop_reason" not in current
             assert FEEDBACK["feedback"] not in (await c.get("/api/runs")).text
             assert "pending_reply" not in current
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             current = await finished(c, uid)
             current = await answer(c, current, "初版")
             assert current["handoff"]["phase"] == "review"
@@ -129,7 +129,7 @@ def test_explicit_feedback_round_trip(tmp_path):
 @pytest.mark.parametrize("mode", ["review", "direct"])
 def test_no_extra_round_beyond_original_budget(tmp_path, mode):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             task = {**TASK, "rounds": 1, "mode": mode}
             if mode == "review":
                 current = await seed(c, task)
@@ -243,7 +243,7 @@ def test_multiple_decisions_keep_all_prior_evidence_and_override_notes(tmp_path)
         )
 
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             r = await c.post(
                 "/api/runs",
                 json={"instructions": "answer", "criteria": ["A", "B"], "rounds": 4},

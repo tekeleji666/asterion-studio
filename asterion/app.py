@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Body, FastAPI, Header, Request
+from fastapi import APIRouter, Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -73,9 +73,23 @@ def local_home():
     return Path(os.getenv("ASTERION_HOME") or Path.home() / ".asterion-studio").expanduser()
 
 
-def create_app(home=None, *, transport=None, env=None, control=None, extensions=(), modules=()):
+def create_app(
+    home=None,
+    *,
+    transport=None,
+    env=None,
+    control=None,
+    extensions=(),
+    modules=(),
+    external_executors: bool = False,
+):
+    if type(external_executors) is not bool:
+        raise TypeError("external_executors must be a boolean")
     registry = Registry(extensions, modules)
     profiles = RoleRuntime().describe()
+    if not external_executors:
+        tools = profiles["executor"]["tools"]
+        profiles["executor"]["tools"] = [tool for tool in tools if tool != "solve"]
     store = Store(Path(home) if home else local_home())
     try:
         vault = Vault(store, env)
@@ -99,6 +113,16 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store = store
     app.state.worker = worker
+
+    def require_external():
+        if not external_executors:
+            raise HTTPException(403, "此工作区仅支持模型 API 执行。")
+
+    def require_engine(engine):
+        if engine != "api":
+            require_external()
+
+    handoff = APIRouter(dependencies=[Depends(require_external)])
 
     @app.middleware("http")
     async def guard(req: Request, call_next):
@@ -159,7 +183,15 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
 
     @app.get("/api/extensions")
     async def extensions_list():
-        return {"extensions": registry.describe(), "roles": profiles}
+        extensions = registry.describe()
+        if not external_executors:
+            for extension in extensions:
+                extension["local"] = False
+        return {
+            "extensions": extensions,
+            "roles": profiles,
+            "external_executors": external_executors,
+        }
 
     @app.post("/api/memory/suggest")
     async def suggest(query: Annotated[str, Body(max_length=35000)]):
@@ -184,14 +216,19 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         return vault.public()
 
     @app.post("/api/settings/test")
-    async def test(value: Settings):
+    async def test(value: Settings, phase: Literal["write", "plan", "review"] = "write"):
         if testing.locked():
             raise Conflict("请等待上一次连接测试结束。")
         async with testing:
             client = vault.client(transport, value)
             start = time.perf_counter()
-            await client.ask("Only respond with OK.", "Connection check.")
-            return {"ok": True, "ms": round((time.perf_counter() - start) * 1000)}
+            await client.ask("Only respond with OK.", "Connection check.", phase=phase)
+            return {
+                "ok": True,
+                "phase": phase,
+                "model": client.cfg.roles()[phase],
+                "ms": round((time.perf_counter() - start) * 1000),
+            }
 
     @app.post("/api/import")
     async def read_pack(request: Request, filename: str):
@@ -281,7 +318,7 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
 
     def public_run(uid):
         record = store.run(uid)
-        if record.get("engine") == "manual":
+        if external_executors and record.get("engine") == "manual":
             record["sharing"] = shares.state(uid)
         record["candidate_round"] = candidate_round(record)
         record["has_pending_output"] = "pending_output" in record
@@ -289,7 +326,7 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         record.pop("stage_data", None)
         record.pop("pending_output", None)
         record.pop("pending_reply", None)
-        if record["status"] != "waiting":
+        if not external_executors or record["status"] != "waiting":
             record.pop("handoff", None)
         return record
 
@@ -319,6 +356,7 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         planner: Annotated[str, Header(alias="X-Plan-Model")] = "",
         reviewer: Annotated[str, Header(alias="X-Review-Model")] = "",
     ):
+        require_engine(engine)
         if task.data_rules:
             await asyncio.to_thread(prepare_rules, task)
         ext = registry.resolve(extension)
@@ -353,6 +391,7 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         planner: Annotated[str, Header(alias="X-Plan-Model")] = "",
         reviewer: Annotated[str, Header(alias="X-Review-Model")] = "",
     ):
+        require_engine(engine)
         saved = store.run(uid)
         if saved["status"] not in ("cancelled", "failed", "interrupted"):
             raise Conflict("只能继续已停止、中断或失败的任务。")
@@ -377,6 +416,7 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         planner: Annotated[str, Header(alias="X-Plan-Model")] = "",
         reviewer: Annotated[str, Header(alias="X-Review-Model")] = "",
     ):
+        require_engine(engine)
         saved = store.run(uid)
         task = saved["task"]
         count = len(saved["versions"])
@@ -416,7 +456,7 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         shares.revoke(uid)
         return {"id": started}
 
-    @app.post("/api/runs/{uid}/reply", status_code=202)
+    @handoff.post("/api/runs/{uid}/reply", status_code=202)
     async def reply(uid: str, value: HandoffReply):
         saved = store.run(uid)
         step = saved.get("handoff") or {}
@@ -439,6 +479,7 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
     @app.post("/api/runs/{uid}/decision")
     async def manual_decision(uid: str, choice: Decision):
         saved = store.run(uid)
+        require_engine(saved.get("engine", "api"))
         if saved["status"] not in {"needs_review", "completed"}:
             raise Conflict("请等待本次运行结束后再裁定。")
         stamp = now()
@@ -453,32 +494,32 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         store.update(saved)
         return public_run(uid)
 
-    @app.post("/api/runs/{uid}/share")
+    @handoff.post("/api/runs/{uid}/share")
     async def issue_code(uid: str):
         return shares.issue(store.run(uid))
 
-    @app.delete("/api/runs/{uid}/share")
+    @handoff.delete("/api/runs/{uid}/share")
     async def revoke_code(uid: str):
         shares.revoke(uid)
         return {"revoked": True}
 
-    @app.post("/api/bridge/claim")
+    @handoff.post("/api/bridge/claim")
     async def claim_code(value: Claim):
         return shares.claim(value.code, store.run)
 
-    @app.post("/api/bridge/start", status_code=202)
+    @handoff.post("/api/bridge/start", status_code=202)
     async def start_handoff(task: Task):
         if task.data_rules:
             await asyncio.to_thread(prepare_rules, task)
         uid = worker.launch(new_run(task, None, manual=True), None)
         return shares.grant(uid)
 
-    @app.get("/api/bridge/{uid}")
+    @handoff.get("/api/bridge/{uid}")
     async def observe(uid: str, x_handoff: Annotated[str, Header()] = ""):
         shares.require(uid, x_handoff)
         return observation(store.run(uid))
 
-    @app.post("/api/bridge/{uid}/reply", status_code=202)
+    @handoff.post("/api/bridge/{uid}/reply", status_code=202)
     async def hand_in(uid: str, value: HandoffReply, x_handoff: Annotated[str, Header()] = ""):
         shares.require(uid, x_handoff)
         return await reply(uid, value)
@@ -494,4 +535,5 @@ def create_app(home=None, *, transport=None, env=None, control=None, extensions=
         shares.revoke(uid)
         return {"deleted": True}
 
+    app.include_router(handoff)
     return app

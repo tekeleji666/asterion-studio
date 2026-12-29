@@ -1,6 +1,6 @@
-"""Asterion Studio. A local workspace for portable tasks."""
+"""Asterion Studio. A workspace for API-driven tasks and review."""
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 from .extensions import Assessment, Extension, Stage, hookimpl
 from .tasks import DataRule, Issue, Material, MetricGoal, Task, export_task, import_task

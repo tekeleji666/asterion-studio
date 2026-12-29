@@ -7,6 +7,7 @@ import {
   readDelta,
   policySummary,
 } from "./iteration.js"
+import { showConfig } from "./config.js"
 import { editRule, listRules, materialEvidence, ruleIssue } from "./data-rules.js"
 import { showRoles, toolInfo, extensionFor, extensionOptions, metricName } from "./tools.js"
 import {
@@ -173,15 +174,29 @@ function nameFor(task) {
     "未命名任务"
   )
 }
+function needsConnection() {
+  return engineKey.startsWith("api:") && !state.settings.ready
+}
 function modelRow() {
   const s = state.settings
-  return `<button type="button" data-act="config" class="connection" aria-label="配置模型接口">
- <span class="signal ${s.ready ? "on" : ""}"></span>
- <span class="truncate">${esc(s.ready ? s.model : s.model ? "重新填写密钥" : "选择模型接口")}</span>
- ${icon("right", 16)}</button>`
+  const provider = s.endpoint ? new URL(s.endpoint).host : ""
+  const label = s.ready ? s.model : s.model ? "重新填写 API Key" : "配置模型 API"
+  const note = s.ready
+    ? "已配置 · " + provider
+    : s.model
+      ? s.model + " · " + provider
+      : "填写接口地址、模型 ID 和密钥"
+  return `<button type="button" data-act="config" class="api-target" aria-label="配置模型接口">
+    ${icon("plug", 18)}
+    <span class="api-label"><strong class="truncate">${esc(label)}</strong><small class="truncate">${esc(note)}</small></span>
+    ${icon("right", 16)}</button>`
 }
 export function syncModel() {
-  if ($("link-model")) $("link-model").innerHTML = modelRow()
+  if (!$("link-model")) return
+  $("link-model").innerHTML = modelRow()
+  const missing = needsConnection()
+  $("execute-task").innerHTML =
+    `${icon(missing ? "plug" : "play", 15)}${missing ? "配置 API" : "运行任务"}<kbd>Ctrl ↵</kbd>`
 }
 function stageArt(direct, local) {
   const stages = direct
@@ -246,6 +261,7 @@ function updateMode() {
   const local = engine === "local"
   const optimize = draft.strategy === "optimize"
   $("model-setting").hidden = engine !== "api"
+  syncModel()
   $("round-control").hidden = direct
   $("stop-rule").hidden = direct
   const adaptive = !direct && draft.strategy === "adaptive"
@@ -291,11 +307,11 @@ function updateCount() {
   $("budget").textContent = invalid
     ? "检查轮数和停止设置"
     : !engineKey
-      ? "请选择执行方式"
+      ? "请选择验收规则"
       : engineKey.startsWith("local:")
         ? "本机执行 · 0 次模型请求"
         : engineKey.startsWith("manual:")
-          ? `最多 ${limit(draft)} 步 · 免 API`
+          ? `最多 ${limit(draft)} 步交接`
           : `最多 ${limit(draft)} 次模型请求`
 }
 function showFiles() {
@@ -368,8 +384,8 @@ export function showEditor() {
  <aside class="inspector" aria-label="运行设置">
   <div class="row between setting-head"><h2>运行设置</h2>${btn("show-roles", "角色与工具", "info", "bare small")}</div>
   ${extensionOptions(engineKey)}
-  <p id="engine-missing" class="hint red" hidden>原插件不可用，请重新选择执行方式。</p>
-  <div class="setting" id="model-setting"><span class="setting-label">模型</span><div id="link-model">${modelRow()}</div></div>
+  <p id="engine-missing" class="hint red" hidden>原插件不可用，请重新选择验收规则。</p>
+  <div id="model-setting"><div id="link-model"></div></div>
   <div class="mode">
     <div class="switch" role="group" aria-label="运行方式">${btn("mode", "直接生成", "", "", "direct")}${btn("mode", "迭代复核", "", "", "review")}</div>
     <div class="graph" id="process"></div>
@@ -402,7 +418,7 @@ export function showEditor() {
   </div>
   <div class="launch">
    <div class="row between"><span id="budget"></span><button class="btn bare small" type="button" data-act="preview">${icon("view")}<span id="preview-label">预览请求</span></button></div>
-   <button class="btn primary run" data-act="run" type="button">${icon("play", 15)}运行任务<kbd>Ctrl ↵</kbd></button>
+   <button class="btn primary run" id="execute-task" data-act="run" type="button">${icon("play", 15)}运行任务<kbd>Ctrl ↵</kbd></button>
   </div>
  </aside>
  </div>`
@@ -599,6 +615,15 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
     }
     return true
   }
+  // A second tab may have finished configuring the workspace since this view loaded.
+  let settings
+  if (!run && !onlyPreview && needsConnection() && !invalidField(draft)) {
+    settings = await api("settings")
+    if (!stillCurrent()) return
+    if (!settings.ready) return showConfig(settings)
+    state.settings = settings
+    window.dispatchEvent(new Event("connection-change"))
+  }
   validate(run?.task || draft)
   const task = structuredClone(run?.task || draft)
   const invalid = task.data_rules?.find((r) => ruleIssue(task, r))
@@ -608,7 +633,7 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
   const local = engine === "local"
   const resume = Boolean(run)
   if (!onlyPreview && !matchesGoal(task, ext))
-    throw Error("目标值需要匹配的指标插件，请重新选择执行方式或清除目标。")
+    throw Error("目标值需要匹配的指标插件，请重新选择验收插件或清除目标。")
   if (!onlyPreview && task.min_delta && !ext?.metric)
     throw Error("请为最小改进值选择带指标的插件，或清空该值。")
   const extInfo =
@@ -661,10 +686,11 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
     )
     return
   }
-  const [p, s] = await Promise.all([api("preview", "POST", task), api("settings")])
+  const [p, s] = await Promise.all([api("preview", "POST", task), settings || api("settings")])
   if (!stillCurrent()) return
   state.settings = s
-  syncModel()
+  if (!run && !onlyPreview && !s.ready) return showConfig(s)
+  window.dispatchEvent(new Event("connection-change"))
   const roles = { write: s.model, plan: s.planner_model || s.model, review: s.reviewer_model || s.model }
   const matches =
     !run ||
@@ -687,7 +713,7 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
   const cost = resume
     ? `继续后最多新增 ${remaining} 次请求。已保存的答复会复用，未收到答复的请求可能重复计费。${revision ? "本轮会继续使用你明确填写的修改要求。" : ""}`
     : `最多发起 ${p.max_calls} 次请求。任务说明和材料会发送给服务商${task.mode === "review" ? "，后续还会发送计划、候选结果和复核意见" : ""}，可能产生费用。`
-  sending = onlyPreview ? null : { task, id: run?.id, settings: s, engine, ext }
+  sending = !onlyPreview && ok ? { task, id: run?.id, settings: s, engine, ext } : null
   const preview = `<div class="meta"><strong>${esc(nameFor(task))}</strong><span>${task.files.length} 份材料 · ${formats[task.format]}</span></div>
  ${
    !onlyPreview
@@ -708,8 +734,7 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
       : btn("close", "取消") +
           (ok
             ? btn("send", resume ? "确认继续" : "确认发送", "play", "primary")
-            : (!resume ? btn("use-manual", "改用逐步交接") : "") +
-              btn("config", "配置 API", "plug", "primary")),
+            : btn("config", "配置 API", "plug", "primary")),
     true
   )
 }
@@ -733,6 +758,7 @@ async function send() {
     epoch = state.routeEpoch
   const payload = sending
   const { task, id, settings: s, engine, ext } = payload
+  if (engine === "api" && !s?.ready) throw Error("请先配置模型 API。")
   const headers = runHeaders(engine, ext, s)
   if (!id) {
     payload.requestId ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) =>
@@ -771,7 +797,7 @@ async function evaluate() {
   if (token !== modalToken() || epoch !== state.routeEpoch || snapshot !== serial || beforeKey !== engineKey)
     return
   modal(
-    "本机试验收",
+    "检查已有结果",
     `<p class="hint trial-hint">粘贴已有结果，或打开本机文本文件。模型请求为 0 次。检查与修正预览都不会改写文件或新增运行记录。${ext ? "将调用已启用的插件「" + esc(ext.title) + "」，不自动修复。" : ""}</p>
  <div class="field-head"><label for="candidate">待验收结果</label>${btn("candidate-file", "打开文件", "folder", "bare small")}</div>
  <input id="result-file" type="file" accept=".md,.txt,.json,.csv,.tsv" hidden>
@@ -826,7 +852,7 @@ function showTrial(area, output, result, ext, undo = null) {
       ? '<p class="hint">请先修正 JSON 格式、缺失字段或非单值字段，再检查。</p>'
       : ""
   const actions = undo
-    ? `<div class="trial-action"><span>已更新本次试验收内容，未写入文件。</span><button type="button" id="download-trial" class="btn small blue">下载修正版</button><button type="button" id="undo-correction" class="btn small">撤销修正</button></div>`
+    ? `<div class="trial-action"><span>已更新当前内容，未写入文件。</span><button type="button" id="download-trial" class="btn small blue">下载修正版</button><button type="button" id="undo-correction" class="btn small">撤销修正</button></div>`
     : ""
   panel.innerHTML = `<h3>${result.passed ? "本机规则已通过" : "有未满足的规则"} · ${count} / ${result.checks.length}</h3>${actions}${materialEvidence(result.checks)}${intro}
     <div id="correction-preview"></div>
@@ -861,7 +887,7 @@ function showTrial(area, output, result, ext, undo = null) {
       block.innerHTML = `<h3>修正预览 · ${data.paths.length} 个字段</h3>
         <p class="hint">${data.report.passed ? "本机规则已通过。" : "仍有其他规则未通过。"}${data.report.unchecked.length ? "还有 " + data.report.unchecked.length + " 条需人工检查。" : ""}确认后只替换上方文本。</p>
         <pre tabindex="0">${esc(data.output)}</pre>
-        <div class="row wrap"><button type="button" id="apply-correction" class="btn small primary">应用到试验收</button><button type="button" id="cancel-correction" class="btn small">保留原文</button></div><h3 class="original-checks">原文检查明细</h3>`
+        <div class="row wrap"><button type="button" id="apply-correction" class="btn small primary">应用修正</button><button type="button" id="cancel-correction" class="btn small">保留原文</button></div><h3 class="original-checks">原文检查明细</h3>`
       scrollTo(block)
       $("cancel-correction").onclick = () => showTrial(area, output, result, ext)
       $("apply-correction").onclick = () => {
@@ -891,7 +917,7 @@ function commitRule(rule, index, rename = false) {
   }
   listRules(draft)
   setDirty()
-  toast("已绑定复算规则。可以用「检查已有结果」试验收。")
+  toast("已绑定复算规则，生成后会自动核对。")
 }
 export const editorActions = {
   "new-rule": () => editRule(draft, -1, commitRule, attach),
@@ -903,12 +929,6 @@ export const editorActions = {
     toast("已移除复算规则，保留文字标准。")
   },
   "show-roles": showRoles,
-  "use-manual": () => {
-    engineKey = "manual:" + engineKey.split(":")[1]
-    $("extension").value = engineKey
-    updateMode()
-    return confirmRun()
-  },
   evaluate,
   "candidate-file": () => $("result-file").click(),
   "check-output": checkOutput,

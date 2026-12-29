@@ -56,11 +56,13 @@ function itemRow(r, kind) {
   const desc = isTask
     ? `${mode(r.mode)}　·　${formats[r.format]}　·　${r.files} 份材料`
     : isRun
-      ? r.engine === "manual"
-        ? "逐步交接　·　" + r.rounds + " 轮"
-        : r.engine === "local"
-          ? r.model + "　·　本机求解　·　" + r.rounds + " 轮"
-          : r.model + "　·　" + r.requests + " 次请求"
+      ? !state.externalExecutors && r.engine && r.engine !== "api"
+        ? "历史记录　·　" + r.rounds + " 轮"
+        : r.engine === "manual"
+          ? "逐步交接　·　" + r.rounds + " 轮"
+          : r.engine === "local"
+            ? r.model + "　·　本机求解　·　" + r.rounds + " 轮"
+            : r.model + "　·　" + r.requests + " 次请求"
       : r.excerpt
   return `<li class="item">
  <button class="item-link" type="button" data-act="${act}" data-id="${r.id}">

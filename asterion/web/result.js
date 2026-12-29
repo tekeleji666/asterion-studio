@@ -70,7 +70,8 @@ function reviewSection(t, v) {
       (t.criteria.length ? '<p class="hint">直接生成未逐项复核文字标准。</p>' : "")
     )
   const decisions = verdicts(v)
-  const canDecide = ["needs_review", "completed"].includes(run.status) && decisions.includes(null)
+  const canDecide =
+    !archived(run) && ["needs_review", "completed"].includes(run.status) && decisions.includes(null)
   const items = criteria
     .map((name, i) => {
       const conflict = v.conflicts?.includes(i + 1)
@@ -146,7 +147,8 @@ function details(v, opened) {
        : ""
    }`
 }
-const keyFor = (r) => (r.engine || "api") + ":" + (r.extension?.id || "")
+const archived = (r) => !state.externalExecutors && r.engine && r.engine !== "api"
+const keyFor = (r) => (archived(r) ? "api" : r.engine || "api") + ":" + (r.extension?.id || "")
 const inPlace = (r) =>
   r.status === "needs_review" &&
   ["api", "manual"].includes(r.engine || "api") &&
@@ -216,6 +218,31 @@ function statusText(r) {
   ].filter(Boolean)
   return labels.length ? `<p class="finish-info">${esc(labels.join("　·　"))}</p>` : ""
 }
+function requestLog(r, opened) {
+  const calls = r.events.filter((e) => e.request)
+  if (!calls.length) return ""
+  const phases = { plan: "规划", write: "生成", review: "复核" }
+  const labels = {
+    pending: "等待响应",
+    received: "已收答复",
+    failed: "请求失败",
+    cancelled: "已停止等待",
+    interrupted: "服务中断",
+  }
+  const rows = calls
+    .slice()
+    .reverse()
+    .map((e) => {
+      const c = e.request
+      const latency = c.elapsed_ms == null ? "" : fmt(c.elapsed_ms) + " ms"
+      const tokens = c.status !== "received" ? "" : c.tokens == null ? "未返回用量" : fmt(c.tokens) + " Token"
+      const name = [c.round ? "第 " + c.round + " 轮" : "", phases[c.phase]].filter(Boolean).join(" · ")
+      return `<li><div><b>${esc(name)}</b><span class="${c.status === "failed" ? "red" : ""}">${esc(labels[c.status])}</span></div>
+      <div class="call-model">${esc(r.models[c.phase])}</div><small>${esc([time(e.time), latency, tokens].filter(Boolean).join(" · "))}</small></li>`
+    })
+  return `<details id="request-log" ${opened.has("request-log") ? "open" : ""}><summary>${icon("right", 15)}API 请求明细 · ${calls.length}</summary>
+    <p class="hint">按发起时间倒序。收到答复后还会检查格式与内容。</p><ol>${rows.join("")}</ol></details>`
+}
 const unshareButton = (r) =>
   r.sharing === "issued" || r.sharing === "linked"
     ? btn("unshare", r.sharing === "linked" ? "断开 MCP" : "撤销交接码", "", "red")
@@ -225,18 +252,21 @@ function render() {
   const r = run,
     t = r.task,
     v = current()
-  const canResume = ["cancelled", "interrupted", "failed"].includes(r.status)
+  const canResume = !archived(r) && ["cancelled", "interrupted", "failed"].includes(r.status)
   const direct = t.mode === "direct"
   const local = r.engine === "local"
   const method = local ? (direct ? "单次求解" : "多轮求解") : direct ? "直接生成" : "迭代复核"
   const source = [r.model, local ? null : r.extension?.title, r.extension?.id].filter(Boolean)
   const manual = r.engine === "manual"
+  const incomplete = r.missing_usage || r.events.some((e) => e.request && e.request.status !== "received")
   const usage = r.tokens
-    ? fmt(r.tokens) + (r.missing_usage ? "（部分）" : "")
-    : r.missing_usage
+    ? fmt(r.tokens) + (incomplete ? "（部分）" : "")
+    : incomplete
       ? "未返回"
       : r.requests
-        ? "—"
+        ? r.events.some((e) => e.request?.tokens === 0)
+          ? "0"
+          : "—"
         : "0"
   const canReport = v && ["completed", "needs_review"].includes(r.status)
   const actions = `${unshareButton(r)}${canReport ? btn("receipt", "导出验收报告", "import") : ""}${btn("inputs", "查看输入", "sheet")}${btn("use-again", "复制到工作台", "copy")}${canResume ? btn("resume", "继续运行", "retry", "primary") : ""}${r.status === "running" ? btn("stop", "停止运行", "stop", "red") : ""}`
@@ -264,11 +294,12 @@ function render() {
  <div class="result-title"><h1>${esc(t.title)}</h1>${tag(r.status)}</div>
  <p class="hint">${date(r.started)}　·　${esc(source.join(" · "))}　·　${method}${!direct && ["optimize", "adaptive"].includes(t.strategy) ? " · " + strategyName[t.strategy] : ""}　·　${formats[t.format]}</p>
  ${statusText(r)}
+ ${archived(r) ? `<p class="hint">历史记录仅供查看。要用模型 API 重新处理，请先复制到工作台并核对发送内容。</p>` : ""}
  ${r.error ? `<p class="warning">${esc(r.error)}</p>` : ""}
  ${r.status === "running" ? `<p class="ongoing" role="status">${local && r.stage === "write" ? "正在求解" : label(r)}…</p>` : ""}
  <div class="desk result-desk">
   <section class="answer">
-   ${handoffPanel(r)}
+   ${archived(r) ? "" : handoffPanel(r)}
    <div class="answer-head${adaptive ? " adaptive-head" : ""}" ${r.handoff && !v ? "hidden" : ""}>${adaptive ? trajectory(r, v) : ""}${r.versions.length ? tabs : "<h2>结果</h2>"}${v ? tools : ""}</div>
    ${v ? roundNote(v, t) : ""}
    ${v ? `<pre id="answer" tabindex="0" aria-label="第 ${v.round} 轮结果">${formatted(t, v, rawOutput)}</pre>${details(v, opened)}` : r.handoff ? "" : `<p class="wait">${r.status === "running" ? "取得结果后会在这里显示。" : "没有生成结果。可检查设置后继续运行。"}</p>`}
@@ -280,8 +311,9 @@ function render() {
     ${local || manual ? `<div><span>已生成</span><strong>${r.versions.length} 轮</strong></div>` : `<div><span>Token 用量</span><strong>${usage}</strong></div>`}
     ${v?.metric ? `<div><span>${esc(metricName(v.metric))}</span><strong class="score">${esc(v.metric.value)}</strong></div>` : ""}
    </section>
+   ${requestLog(r, opened)}
    ${v ? reviewSection(t, v) : ""}
-   ${v && !v.ok && r.status === "needs_review" ? `<section class="revise-panel"><h3>继续改进</h3><p class="hint">${inPlace(r) ? `还可用 ${t.rounds - r.versions.length} 轮。按你的要求只修订和复核一次。` : "将要求写入新草稿，保留当前记录。"}</p>${btn("revise", inPlace(r) ? "带反馈修订" : "带反馈新建", "retry", "small")}</section>` : ""}
+   ${!archived(r) && v && !v.ok && r.status === "needs_review" ? `<section class="revise-panel"><h3>继续改进</h3><p class="hint">${inPlace(r) ? `还可用 ${t.rounds - r.versions.length} 轮。按你的要求只修订和复核一次。` : "将要求写入新草稿，保留当前记录。"}</p>${btn("revise", inPlace(r) ? "带反馈修订" : "带反馈新建", "retry", "small")}</section>` : ""}
    ${r.plan ? `<details id="run-plan" ${opened.has("run-plan") ? "open" : ""}><summary>${icon("right", 15)}执行计划</summary><pre>${esc(r.plan)}</pre></details>` : ""}
    ${r.trace?.length ? `<details id="run-trace" ${opened.has("run-trace") ? "open" : ""}><summary>${icon("right", 15)}角色与工具 · ${r.trace.length}</summary><p class="hint">仅统计本机工具耗时，模型请求另计。</p><ol>${r.trace.map(traceLine).join("")}</ol></details>` : ""}
    <details id="run-events" ${opened.has("run-events") ? "open" : ""}><summary>${icon("right", 15)}运行日志</summary>
@@ -300,7 +332,7 @@ function render() {
     picker.onchange = () => resultActions.version(picker.value)
     if (oldFocus?.id === "round-picker") picker.focus({ preventScroll: true })
   }
-  bindHandoff(r, previousHandoff)
+  if (!archived(r)) bindHandoff(r, previousHandoff)
   if (previous && $("answer")) $("answer").scrollTop = previous
   if (oldFocus?.dataset.act)
     document
@@ -350,7 +382,8 @@ function refreshRun() {
     uid = state.uid
   if (uid) return showRun(uid, true, () => seq === state.routeEpoch)
 }
-export const running = () => run?.id === state.uid && ["running", "waiting"].includes(run.status)
+export const running = () =>
+  run?.id === state.uid && !archived(run) && ["running", "waiting"].includes(run.status)
 function inputs() {
   modal(
     "运行输入",

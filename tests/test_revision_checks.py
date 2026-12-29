@@ -156,7 +156,7 @@ def test_plugin_patch_is_checked_against_selected_version(unsafe):
 
 def test_api_guards_are_durable_fail_closed_and_expire_after_one_round(tmp_path):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             uid = (await c.post("/api/runs", headers=MANUAL, json=JSON_TASK)).json()["id"]
             path = "/api/runs/" + uid
             r = await finished(c, uid)
@@ -175,7 +175,7 @@ def test_api_guards_are_durable_fail_closed_and_expire_after_one_round(tmp_path)
             assert (await c.post(path + "/revise", headers=MANUAL, json=fields)).status_code == 202
             r = await finished(c, uid)
             assert all(name in r["handoff"]["content"] for name in ["/internal", "/public"])
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             r = await finished(c, uid)
             r = await answer(c, r, '{"internal":"changed","public":"abcd"}')
             assert "private note" not in r["handoff"]["content"]
@@ -209,7 +209,7 @@ def test_api_guards_are_durable_fail_closed_and_expire_after_one_round(tmp_path)
 
 def test_failed_guard_on_identical_text_cannot_approve_a_different_version(tmp_path):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             uid = (await c.post("/api/runs", headers=MANUAL, json=JSON_TASK)).json()["id"]
             path = "/api/runs/" + uid
             text = '{"public":"same"}'

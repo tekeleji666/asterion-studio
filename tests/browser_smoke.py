@@ -16,7 +16,7 @@ from asterion.app import create_app
 
 
 @contextmanager
-def server(workspace, calls, extensions=(), *, replies=None):
+def server(workspace, calls, extensions=(), *, replies=None, external_executors=True):
     def respond(req):
         assert req.url.host == "provider.example"
         payload = json.loads(req.content)
@@ -32,7 +32,13 @@ def server(workspace, calls, extensions=(), *, replies=None):
     answers = iter(
         replies if replies is not None else ["plan", "v1", flag(False), '{"value":"ok"}', flag(True)]
     )
-    app = create_app(workspace, transport=httpx.MockTransport(respond), env={}, extensions=extensions)
+    app = create_app(
+        workspace,
+        transport=httpx.MockTransport(respond),
+        env={},
+        extensions=extensions,
+        external_executors=external_executors,
+    )
     cfg = uvicorn.Config(app, host="127.0.0.1", log_level="error", proxy_headers=False)
     runner = uvicorn.Server(cfg)
     with socket.socket() as sock:

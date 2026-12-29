@@ -1,4 +1,4 @@
-"""Run the loopback application or inspect a portable task without connecting a model."""
+"""Serve the workspace, submit an API task, or inspect a portable task locally."""
 
 from __future__ import annotations
 
@@ -24,6 +24,11 @@ def main():
     serve.add_argument("--port", type=int, default=8787)
     serve.add_argument("--open", action="store_true")
     serve.add_argument(
+        "--external-executors",
+        action="store_true",
+        help="Also allow MCP/manual handoffs and trusted solver plugins to produce candidates",
+    )
+    serve.add_argument(
         "--plugin",
         action="append",
         default=[],
@@ -31,6 +36,21 @@ def main():
         help="Load a trusted installed Python extension module",
     )
     serve.add_argument("--home", type=Path, help="Workspace directory outside your source tree")
+    run = sub.add_parser(
+        "run", help="Submit a task to the configured workspace model API", allow_abbrev=False
+    )
+    run.add_argument("file", type=Path, help="JSON, ZIP, Markdown or TXT task")
+    run.add_argument("--home", type=Path, help="Workspace used by asterion serve")
+    run.add_argument("--extension", metavar="KEY@VERSION", help="Enabled assessment plugin")
+    run.add_argument(
+        "--max-requests", type=int, metavar="N", help="Refuse a task whose budget exceeds N"
+    )
+    run.add_argument(
+        "--request-id", help="Reuse the original 32 lowercase hex digits to retry a submission"
+    )
+    run.add_argument(
+        "--yes", action="store_true", help="Approve submission without an interactive prompt"
+    )
     bridge = sub.add_parser("mcp", help="Run the optional stdio bridge to a running workspace")
     bridge.add_argument("--home", type=Path, help="Workspace used by asterion serve")
     shutdown = sub.add_parser("stop", help="Stop this local workspace")
@@ -49,6 +69,22 @@ def main():
             )
     sub.add_parser("schema")
     args = cli.parse_args()
+    if args.command == "run":
+        from .submit import submit
+
+        try:
+            ticket = submit(
+                args.file,
+                home=args.home,
+                extension=args.extension,
+                max_requests=args.max_requests,
+                request_id=args.request_id,
+                yes=args.yes,
+            )
+        except Issue as exc:
+            cli.error(str(exc))
+        print(json.dumps(ticket))
+        return
     if args.command == "mcp":
         try:
             from .bridge import start
@@ -155,6 +191,7 @@ def main():
                 getattr(args, "home", None),
                 getattr(args, "open", False),
                 getattr(args, "plugin", ()),
+                external_executors=getattr(args, "external_executors", False),
             )
         except (Issue, ImportError) as exc:
             cli.error(str(exc) if isinstance(exc, Issue) else "无法导入插件，请检查模块名和依赖。")

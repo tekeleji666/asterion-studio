@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import suppress
+from time import perf_counter
 
 from .extensions import validate_goal
 from .storage import Conflict, ident, now
@@ -30,6 +31,18 @@ def _restore_response(saved, exc):
         saved.update(pending_output=response["answer"], stage="verify")
     else:
         saved.update(pending_response=response, stage=phase)
+
+
+def _merge_call(saved, run):
+    """Carry the outcome into a failed checkpoint, never invent an unsent call."""
+    if saved["requests"] != run["requests"] or not saved["events"]:
+        return
+    index = len(saved["events"]) - 1
+    pending = saved["events"][index].get("request")
+    if pending and pending["status"] == "pending" and index < len(run["events"]):
+        latest = run["events"][index].get("request")
+        if latest:
+            pending.update(latest)
 
 
 def new_run(task, client, extension=None, *, manual=False):
@@ -118,6 +131,12 @@ class Worker:
                     if saved.get("engine", "api") == "api"
                     else "已取消后续步骤。",
                 )
+                if (
+                    saved["events"]
+                    and (call := saved["events"][-1].get("request"))
+                    and call["status"] == "pending"
+                ):
+                    call["status"] = "cancelled"
                 saved["events"].append({"time": now(), "kind": "cancel", "title": "用户停止运行"})
                 self.store.update(saved)
                 return
@@ -143,8 +162,11 @@ class Worker:
     async def execute(self, run, client, extension):
         workflow = None
 
-        def event(kind, title, *, received=None):
-            run["events"].append({"time": now(), "kind": kind, "title": title})
+        def event(kind, title, *, received=None, request=None):
+            entry = {"time": now(), "kind": kind, "title": title}
+            if request is not None:
+                entry["request"] = request
+            run["events"].append(entry)
             try:
                 if workflow:
                     workflow.roles.call("memory", "checkpoint", self.store.update, run)
@@ -201,8 +223,17 @@ class Worker:
                     if turn.round:
                         step = f"第 {turn.round} 轮 · " + step
                     run["requests"] += 1
-                    event("request", step)
-                    answer = await client.ask(turn.system, turn.content, phase=phase)
+                    call = {"phase": phase, "round": turn.round, "status": "pending"}
+                    event("request", step, request=call)
+                    started = perf_counter()
+                    try:
+                        answer = await client.ask(turn.system, turn.content, phase=phase)
+                    except Exception:
+                        call["status"] = "failed"
+                        raise
+                    finally:
+                        call["elapsed_ms"] = round((perf_counter() - started) * 1000)
+                    call.update(status="received", tokens=answer.tokens)
                     if answer.tokens is None:
                         run["missing_usage"] += 1
                     else:
@@ -265,6 +296,7 @@ class Worker:
             if not isinstance(exc, _CheckpointError):
                 saved["stage"] = run["stage"]
             _restore_response(saved, exc)
+            _merge_call(saved, run)
             saved.update(
                 status="failed",
                 error=msg,
@@ -279,6 +311,7 @@ class Worker:
                 # Avoid repeatedly writing data from the failed attempt.
                 saved = self.store.run(run["id"])
                 _restore_response(saved, exc)
+                _merge_call(saved, run)
                 msg = "运行出错，已保留完成的步骤。"
                 saved.update(
                     status="failed",

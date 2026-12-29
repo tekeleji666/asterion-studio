@@ -30,8 +30,14 @@ def disabled(_):
 
 
 @asynccontextmanager
-async def workspace(home, handler=disabled, *, extensions=()):
-    app = create_app(home, transport=httpx.MockTransport(handler), env={}, extensions=extensions)
+async def workspace(home, handler=disabled, *, extensions=(), external_executors=False):
+    app = create_app(
+        home,
+        transport=httpx.MockTransport(handler),
+        env={},
+        extensions=extensions,
+        external_executors=external_executors,
+    )
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -223,7 +229,7 @@ async def hand_in(client, waiting, text):
 
 def test_no_api_handoff_is_durable_and_rejects_stale_steps(tmp_path):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             first = (
                 await c.post(
                     "/api/runs", headers={"X-Engine": "manual"}, json={**TASK, "required": ["ok"]}
@@ -235,7 +241,7 @@ def test_no_api_handoff_is_durable_and_rejects_stale_steps(tmp_path):
             assert saved["requests"] == 0 and "handoff" not in (await c.get("/api/runs")).json()[0]
             assert (await hand_in(c, saved, "{}")).status_code == 422
             assert (await finished(c, uid))["handoff"] == saved["handoff"]
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             assert (await finished(c, uid))["handoff"] == saved["handoff"]
             assert (await hand_in(c, saved, '{"plan_steps":["p"]}')).status_code == 202
             step = await finished(c, uid)
@@ -263,7 +269,7 @@ def test_no_api_handoff_is_durable_and_rejects_stale_steps(tmp_path):
 
 def test_handoff_does_not_consume_worker_slots(tmp_path):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             records = []
             for _ in range(6):
                 row = (
@@ -304,7 +310,7 @@ def test_resume_verification_uses_stored_generated_output_and_stage(tmp_path):
     headers = {"X-Engine": "local", "X-Extension": "safe@1"}
 
     async def scenario():
-        async with workspace(tmp_path, extensions=[extension]) as c:
+        async with workspace(tmp_path, extensions=[extension], external_executors=True) as c:
             meta = (await c.get("/api/extensions")).json()
             assert meta["extensions"] == [extension.describe()] and len(meta["roles"]) == 5
             assert (
@@ -322,9 +328,9 @@ def test_resume_verification_uses_stored_generated_output_and_stage(tmp_path):
             assert any(not t["ok"] for t in stopped["trace"])
             assert "pending_output" not in stopped and "stage_data" not in stopped
             assert "private-stage" not in (await c.get("/api/runs")).text
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             assert (await c.post("/api/runs/" + uid + "/resume", headers=headers)).status_code == 422
-        async with workspace(tmp_path, extensions=[extension]) as c:
+        async with workspace(tmp_path, extensions=[extension], external_executors=True) as c:
             url = "/api/runs/" + uid + "/resume"
             assert (await c.post(url, headers={**headers, "X-Engine": "manual"})).status_code == 409
             assert (await c.post(url, headers=headers)).status_code == 202
@@ -393,7 +399,7 @@ def test_memory_preview_consent_and_prompt_isolation(tmp_path):
 
 def test_opposite_judgments_on_same_output_require_a_reason(tmp_path):
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             config = {**TASK, "criteria": ["a", "b"], "rounds": 3}
             uid = (await c.post("/api/runs", headers={"X-Engine": "manual"}, json=config)).json()["id"]
             decision = "/api/runs/" + uid + "/decision"
@@ -430,7 +436,7 @@ def test_manual_decision_cannot_overrule_program_failure(tmp_path):
     )
 
     async def scenario():
-        async with workspace(tmp_path, extensions=[ext]) as c:
+        async with workspace(tmp_path, extensions=[ext], external_executors=True) as c:
             headers = {"X-Engine": "local", "X-Extension": "x@1"}
             r = await c.post(
                 "/api/runs", headers=headers, json={**TASK, "criteria": ["one", "two"], "rounds": 1}
@@ -503,7 +509,7 @@ def test_data_check_preserves_scope_replay_and_confirmation(tmp_path):
     partial = {**data, "files": []}
 
     async def scenario():
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             await c.put("/api/settings", json=CONFIG)
             for path in ("preview", "runs", "bridge/start"):
                 response = await c.post("/api/" + path, headers=HEADERS, json=partial)
@@ -521,7 +527,7 @@ def test_data_check_preserves_scope_replay_and_confirmation(tmp_path):
             assert not (await c.get("/api/runs")).json()
             uid = (await c.post("/api/runs", headers={"X-Engine": "manual"}, json=data)).json()["id"]
             assert (await finished(c, uid))["status"] == "waiting"
-        async with workspace(tmp_path) as c:
+        async with workspace(tmp_path, external_executors=True) as c:
             path = "/api/runs/" + uid
             for answer in [
                 "steps",

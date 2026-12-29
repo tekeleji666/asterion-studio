@@ -189,5 +189,8 @@ class Store:
         for summary in self.runs():
             if summary["status"] == "running":
                 run = self.run(summary["id"])
+                events = run.get("events")
+                if events and (call := events[-1].get("request")) and call["status"] == "pending":
+                    call["status"] = "interrupted"
                 run.update(status="interrupted", error="上次服务中断，已保留完成的步骤。")
                 self.update(run)

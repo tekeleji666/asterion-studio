@@ -1,0 +1,69 @@
+.config-grid.api-settings {
+  row-gap: 11px;
+}
+
+.api-settings #test-status:empty {
+  margin-top: 0;
+}
+
+.api-settings .role-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.api-settings .probe {
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+}
+
+.api-settings .probe-actions {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.api-settings .probe-actions .btn {
+  justify-self: end;
+  color: var(--deep);
+}
+
+.api-settings .probe-actions #test-phase {
+  margin-top: 0;
+  font-size: 13px;
+  padding-block: 6px;
+}
+
+.api-settings .roles .hint,
+.api-settings .secret-line + .hint,
+.api-settings .probe .hint {
+  margin-top: 6px;
+  line-height: 1.65;
+}
+
+.api-settings #test-status:not(:empty) {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.api-settings #test-status[data-state="success"] {
+  color: var(--green);
+}
+
+@media (max-width: 460px) {
+  .api-settings .role-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .api-settings .probe-actions {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+
+  .api-settings .probe-actions label {
+    grid-column: 1 / -1;
+  }
+}

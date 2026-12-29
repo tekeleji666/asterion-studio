@@ -1,8 +1,8 @@
-# 把自己的代码接入工作台
+# 为模型输出接入验收插件
 
 [项目首页](../README.md) · [Python 工作流](development.md) · [候选选择与停止](architecture.md#参考版本与最终交付)
 
-插件适用于已有评分函数、数据预处理或求解器的任务。模型 API、逐步交接和本机求解共用同一套验收与版本选择流程。
+默认工作台通过服务商 API 生成候选。插件可以在调用前准备数据、在返回后检查结果，并向工作流提供独立分数和复算依据。只需要验收时，启动服务时指定 `--plugin` 即可。
 
 ## 最小接入
 
@@ -43,40 +43,18 @@ def asterion_extensions():
 python -m asterion serve --plugin your_module --open
 ```
 
-也可以在 Windows 上用 `Start-Asterion.cmd --plugin your_module`。需要多组插件时重复 `--plugin`。已有服务需要先关闭再变更插件。查看「运行设置 → 角色与工具」确认模块已注册。点「执行方式」选相应插件，再试验收或运行。
+Windows 用户也可执行 `Start-Asterion.cmd --plugin your_module`。需要加载多个模块时重复使用 `--plugin`。变更模块前请先关闭原服务。
+
+在「运行设置 → 角色与工具」确认模块已经注册，再从「验收插件」中选择要使用的版本。配置模型 API 后提交任务，模型生成的每轮候选都会交给该插件检查。声明指标后，选择「自主迭代」即可配置目标值和最小改进值。
 
 仅需检查条款时，可以省略 `stages`、`metric`、`direction`，并让 `assess` 只返回 `Assessment(checks=...)`。不设置指标时也要省略 `score`。插件标识为 `key@version`，同一服务中不能重复。变更求解、评分或检查点格式时请更新版本。
-
-## 支持本机求解
-
-在 `Extension` 中传入 `solve=solve`。回调接收任务、已完成的阶段结果和历轮候选的副本。返回 1 到 120,000 字符的最终文本，多个轮次时可根据 `versions` 改进策略。程序会再次独立验收。这里不会请求模型，任务包也不会加载 Python。
-
-```python
-from your_package import compute
-
-
-def solve(task, context, versions):
-    return compute(context["inputs"], versions)
-```
-
-在 Python 中直接执行已注册的对象也可以复用相同逻辑。
-
-```python
-from asterion import Workflow
-
-
-def run_with_solver(task, extension):
-    flow = Workflow(task, extension=extension, local=True)
-    best = flow.run_local()
-    return best, flow.versions, flow.trace
-```
 
 ## 阶段与输入
 
 - `Stage(name, run)` 依次执行。每步都收到一份任务副本和之前阶段的结果字典，向字典中加入以当前阶段名为键的新值。阶段名唯一，最多 12 个，合计结果必须可往返 JSON，并且 UTF-8 编码后不超过 1 MB。
 - 网页运行时每完成一阶段便写检查点。恢复时复用已完成的结果。生成完成时先保存候选，再开始验收。验收失败重试时复用相同候选。
 - `assess(task, context, output)` 要处理格式有误的候选，尽量返回明确的失败项。检查函数使用输入与候选副本，不能通过修改它们改写任务状态。
-- 在「检查已有结果」中启用插件会执行准备和验收，不会执行求解或插件补丁，也不写入运行记录。「预览字段修正」会按材料复算，在修改前后重新执行插件验收。
+- 在「检查已有结果」中启用插件会执行准备和验收，不会应用插件补丁，也不写入运行记录。「预览字段修正」会按材料复算，在修改前后重新执行插件验收。
 
 ## 验收、局部修复与排名
 
@@ -88,7 +66,7 @@ def run_with_solver(task, extension):
 | `score` | 实测指标，范围为 ±10¹⁰⁰ 内的有限数值。声明指标后，通过验收的候选必须给分。失败项可不提供分数 |
 | `patch` | 可选的 JSON Patch 操作数组，用于纠正当前候选中的字段。程序只在有检查项失败时尝试一次 |
 
-`facts` 的优先级高于对应条款的复核意见。若[材料复算规则](tasks.md#从材料复算)也绑定同一条标准，两边必须同时通过。工作台分别列出两条检查依据。普通 `checks` 不会仅凭同名替代验收标准。运行记录保留复核者给出的 `review.verdicts`、采纳后的 `effective` 和从 1 开始的 `conflicts`。若没有独立事实，复核意见仍有可能出错。直接生成与本机求解时，未核实的显式标准保留为 `null`，结果标记为「待检查」。
+`facts` 的优先级高于对应条款的复核意见。若[材料复算规则](tasks.md#从材料复算)也绑定同一条标准，两边必须同时通过。工作台分别列出两条检查依据。普通 `checks` 不会仅凭同名替代验收标准。运行记录保留复核者给出的 `review.verdicts`、采纳后的 `effective` 和从 1 开始的 `conflicts`。若没有独立事实，复核意见仍有可能出错。直接生成时，未核实的显式标准保留为 `null`，结果标记为「待检查」。
 
 当两轮成品去掉首尾空白后逐字相同，或 JSON 按[版本比较规则](tasks.md#比较版本与设置目标)等价，且同一项复核结论相反、没有材料或插件的同名复算依据时，系统把该项的 `effective` 设为 `null`，在 `disputed` 记录从 1 开始的条款序号。若其余条件均满足，默认策略会停下等待检查。「持续寻优」在已通过全部验收且达到明确指标目标时提前结束。
 
@@ -104,6 +82,38 @@ def run_with_solver(task, extension):
 
 插件通过 [Pluggy](https://github.com/pytest-dev/pluggy) 发现启动时显式指定的模块，拥有当前 Python 进程的权限。角色权限只限制框架调度，不隔离第三方 Python 代码。只加载审阅过的实现。图形界面、任务文件和模型答复都不能指定要导入的模块。
 
-准备与求解回调应当可重复执行。用户点停止后，已进入的本机函数可能继续执行到返回。耗时逻辑应在自己的实现中控制资源和超时。阶段中间数据会保存于本机 SQLite，不会自动加到模型提示词。输入材料、检查名称、复算依据和反馈可能进入模型请求。
+准备与验收回调应当可重复执行。用户点停止后，已进入的本机函数可能继续执行到返回。耗时逻辑应在自己的实现中控制资源和超时。阶段中间数据会保存于本机 SQLite，不会自动加到模型提示词。输入材料、检查名称、复算依据和反馈可能进入模型请求。
 
 内置结构规则使用 [jsonschema](https://github.com/python-jsonschema/jsonschema)，字段路径解析使用 [python-json-pointer](https://github.com/stefankoegl/python-json-pointer)，字段修复使用 [python-json-patch](https://github.com/stefankoegl/python-json-patch)。核心组件的授权说明见 [NOTICE](../asterion/licenses/NOTICE.txt)。
+
+## 支持本机求解
+
+已有独立求解器的用户可按需启用外部执行功能。默认服务即使加载了带 `solve` 回调的插件，也只允许工作台调用模型 API 生成候选。若希望由求解器生成候选，先停用原服务，再执行下列命令。
+
+```bash
+python -m asterion serve --external-executors --plugin your_module --open
+```
+
+此参数同时开放逐步交接与 MCP 接入。仅使用评分、材料复算或局部修复时请保持默认设置。启用后，从「执行方式」选择该插件对应的「本机求解」。
+
+在 `Extension` 中传入 `solve=solve`。回调接收任务、已完成的阶段结果和历轮候选的副本。返回 1 到 120,000 字符的最终文本，多个轮次时可根据 `versions` 改进策略。程序会再次独立验收。此时工作台不发起模型请求，插件自行决定是否联网。未核实的显式标准仍需人工确认。
+
+```python
+from your_package import compute
+
+
+def solve(task, context, versions):
+    return compute(context["inputs"], versions)
+```
+
+启动参数只控制工作台服务。程序直接调用 Python SDK 时，可用已注册的插件对象按以下方式执行。
+
+```python
+from asterion import Workflow
+
+
+def run_with_solver(task, extension):
+    flow = Workflow(task, extension=extension, local=True)
+    best = flow.run_local()
+    return best, flow.versions, flow.trace
+```

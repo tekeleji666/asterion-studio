@@ -24,8 +24,13 @@ function header() {
  <div class="utilities">${btn("guide", "使用指南", "book", "bare")}<button type="button" class="btn api" data-act="config">${icon("plug", 16)}API 配置<span class="signal ${state.settings.ready ? "on" : ""}" aria-label="${state.settings.ready ? "已配置" : "未配置"}"></span></button></div>
  </div>`
 }
+let refresh = 0
 async function settings() {
-  state.settings = await api("settings")
+  const current = ++refresh
+  const previous = state.settings
+  const config = await api("settings")
+  if (current !== refresh || previous !== state.settings) return
+  state.settings = config
   header()
   syncModel()
 }
@@ -50,8 +55,10 @@ async function render() {
   window.scrollTo(0, 0)
   try {
     if (!state.extensions) {
-      state.extensions = (await api("extensions")).extensions
+      const capabilities = await api("extensions")
       if (!isCurrent()) return
+      state.extensions = capabilities.extensions
+      state.externalExecutors = capabilities.external_executors === true
     }
     if (state.page === "editor") showEditor()
     else if (state.uid) await showRun(state.uid, false, isCurrent)
@@ -72,7 +79,9 @@ function poll() {
   const seq = state.routeEpoch
   if (state.page !== "runs" || rendered !== seq || polling === seq) return
   const isCurrent = () => state.routeEpoch === seq
-  const active = state.uid ? running() : state.data.some((x) => ["running", "waiting"].includes(x.status))
+  const active = state.uid
+    ? running()
+    : state.data.some((x) => x.status === "running" || (state.externalExecutors && x.status === "waiting"))
   const delay = failures ? Math.min(1500 * 2 ** failures, 12000) : active ? 1150 : 4000
   timer = setTimeout(async () => {
     if (!isCurrent()) return
@@ -191,7 +200,10 @@ window.addEventListener("drop", (e) => {
   ;(task ? importFile(files[0]) : attach(files)).catch(fail)
 })
 window.addEventListener("hashchange", render)
-window.addEventListener("connection-change", header)
+window.addEventListener("connection-change", () => {
+  header()
+  syncModel()
+})
 window.addEventListener("watch-handoff", poll)
 window.addEventListener("beforeunload", protectDraft)
 window.addEventListener("beforeunload", protectHandoffDraft)

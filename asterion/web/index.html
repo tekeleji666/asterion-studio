@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6f7f9" />
+    <title>星枢 · Asterion Studio</title>
+    <link rel="icon" type="image/svg+xml" href="/assets/mark.svg" />
+    <link rel="stylesheet" href="/assets/base.css" />
+    <link rel="stylesheet" href="/assets/editor.css" />
+    <link rel="stylesheet" href="/assets/library.css" />
+    <link rel="stylesheet" href="/assets/revision-fields.css" />
+  </head>
+  <body>
+    <a class="skip" href="#content">跳至正文</a>
+    <header id="mast"></header>
+    <main id="content" tabindex="-1"><p class="wait" role="status">正在打开工作区…</p></main>
+    <dialog id="sheet" aria-labelledby="dialog-title"></dialog>
+    <input type="file" id="note-file" accept=".md,.txt" hidden aria-label="选择经验文件" />
+    <input type="file" id="package-file" accept=".zip,.json,.md,.txt" hidden aria-label="选择任务包" />
+    <input
+      type="file"
+      id="sources"
+      accept=".txt,.json,.md,.csv,.tsv"
+      multiple
+      hidden
+      aria-label="选择输入材料"
+    />
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="drop" hidden>松开以添加材料</div>
+    <script type="module" src="/assets/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,47 @@
+{
+  "theme": "base",
+  "look": "classic",
+  "themeVariables": {
+    "fontFamily": "Microsoft YaHei, Noto Sans CJK SC, PingFang SC, sans-serif",
+    "fontSize": "18px",
+    "primaryColor": "#eef4ff",
+    "primaryTextColor": "#173660",
+    "primaryBorderColor": "#7297db",
+    "lineColor": "#516787",
+    "secondaryColor": "#e1f1ff",
+    "tertiaryColor": "#eef6ff",
+    "actorBorder": "#527ec8",
+    "actorBkg": "#eef4ff",
+    "actorTextColor": "#153d86",
+    "actorLineColor": "#d4e1f1",
+    "signalColor": "#355677",
+    "signalTextColor": "#193b5d",
+    "labelBoxBkgColor": "#e3f6f0",
+    "labelBoxBorderColor": "#458b7f",
+    "labelTextColor": "#135947",
+    "loopTextColor": "#116354"
+  },
+  "flowchart": {
+    "curve": "bumpY",
+    "nodeSpacing": 26,
+    "rankSpacing": 42,
+    "diagramPadding": 22,
+    "padding": 13,
+    "wrappingWidth": 340
+  },
+  "sequence": {
+    "useMaxWidth": false,
+    "mirrorActors": false,
+    "actorMargin": 50,
+    "width": 128,
+    "height": 48,
+    "boxMargin": 12,
+    "messageMargin": 29,
+    "messageFontSize": 17,
+    "actorFontSize": 18,
+    "messageFontFamily": "Microsoft YaHei, Noto Sans CJK SC, sans-serif",
+    "actorFontFamily": "Microsoft YaHei, Noto Sans CJK SC, sans-serif",
+    "diagramMarginX": 22,
+    "diagramMarginY": 20
+  }
+}

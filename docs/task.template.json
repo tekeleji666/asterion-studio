@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "title": "",
+  "instructions": "",
+  "mode": "review",
+  "format": "markdown",
+  "rounds": 8,
+  "strategy": "adaptive",
+  "patience": 3,
+  "min_delta": 0,
+  "goal": null,
+  "unordered_arrays": [],
+  "confirm_unverified": false,
+  "output_schema": {},
+  "data_rules": [],
+  "criteria": [],
+  "required": [],
+  "forbidden": [],
+  "json_keys": [],
+  "min_length": 0,
+  "max_length": 120000
+}

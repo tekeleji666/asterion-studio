@@ -1,0 +1,16 @@
+Asterion Studio
+
+asterion/evolution.py contains code adapted from EvoAgent,
+src/evoagent/agentsdk/memory/evolution/boltzmann.py, under the Apache
+License, Version 2.0. The license text is included in Apache-2.0.txt.
+
+Changes include full pairwise diversity for a small candidate set, standard
+library sampling with a reproducible seed, feasibility filtering, and an
+independent deterministic ranking for the final result.
+
+The notice applies to this component. Third-party Python packages are
+installed separately and retain their respective licenses.
+
+asterion/web/jsdiff.js is an ESM subset of jsdiff 10.0.1, built from
+the npm package "diff". Copyright (c) 2009-2015, Kevin Decker.
+The BSD 3-Clause license text and copyright notice are in jsdiff.txt.

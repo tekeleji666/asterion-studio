@@ -1,0 +1,129 @@
+.revision-fields {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.revision-fields > summary {
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--canvas);
+  font-weight: 600;
+}
+
+.revision-fields > summary > small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.revision-fields-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.revision-fields-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.revision-fields .revision-fields-note + .revision-fields-note {
+  margin-top: 3px;
+}
+
+.revision-fields-list {
+  margin-top: 9px;
+  max-height: min(44vh, 350px);
+  overflow-y: auto;
+  padding-inline: 3px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+
+.revision-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(116px, 140px);
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding: 8px 3px;
+}
+
+.revision-field-name {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.revision-field-name code {
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+
+.revision-field-name span,
+.revision-limit-unavailable {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.revision-keep {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--copy);
+  cursor: pointer;
+}
+
+.revision-keep:has(input:checked) {
+  color: var(--blue);
+}
+
+.revision-keep > input {
+  flex: none;
+}
+
+.revision-limit {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--copy);
+}
+
+.revision-limit > input,
+.dialog-main .revision-limit > input:not([type="checkbox"]) {
+  margin-top: 0;
+  padding: 5px 7px;
+  font-size: 13px;
+}
+
+.revision-limit-unavailable {
+  text-align: center;
+}
+
+@media (max-width: 470px) {
+  .revision-field {
+    grid-template-columns: minmax(0, 1fr) minmax(116px, 1fr);
+    column-gap: 8px;
+    row-gap: 6px;
+  }
+
+  .revision-field-name {
+    grid-column: 1/-1;
+  }
+
+  .revision-fields > summary,
+  .revision-fields-body {
+    padding-inline: 9px;
+  }
+}

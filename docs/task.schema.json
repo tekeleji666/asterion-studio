@@ -1,0 +1,316 @@
+{
+  "$defs": {
+    "DataRule": {
+      "additionalProperties": false,
+      "description": "One data-only check binds one explicit criterion to one result field.",
+      "properties": {
+        "criterion": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Criterion",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "sum",
+            "mean",
+            "min",
+            "max",
+            "count",
+            "lookup",
+            "copy"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "target": {
+          "maxLength": 350,
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        },
+        "column": {
+          "default": "",
+          "maxLength": 350,
+          "title": "Column",
+          "type": "string"
+        },
+        "where": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 1,
+          "title": "Where",
+          "type": "object"
+        },
+        "decimals": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decimals"
+        }
+      },
+      "required": [
+        "criterion",
+        "source",
+        "operation",
+        "target"
+      ],
+      "title": "DataRule",
+      "type": "object"
+    },
+    "Material": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 90000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "title": "Material",
+      "type": "object"
+    },
+    "MetricGoal": {
+      "additionalProperties": false,
+      "description": "An optional early stop bound on an explicitly chosen metric.",
+      "properties": {
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "direction": {
+          "enum": [
+            "min",
+            "max"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "name",
+        "direction",
+        "value"
+      ],
+      "title": "MetricGoal",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "title": {
+      "default": "",
+      "maxLength": 120,
+      "title": "Title",
+      "type": "string"
+    },
+    "instructions": {
+      "maxLength": 30000,
+      "minLength": 1,
+      "title": "Instructions",
+      "type": "string"
+    },
+    "criteria": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 12,
+      "title": "Criteria",
+      "type": "array"
+    },
+    "required": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 12,
+      "title": "Required",
+      "type": "array"
+    },
+    "forbidden": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 12,
+      "title": "Forbidden",
+      "type": "array"
+    },
+    "json_keys": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 24,
+      "title": "Json Keys",
+      "type": "array"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "title": "Output Schema",
+      "type": "object"
+    },
+    "data_rules": {
+      "items": {
+        "$ref": "#/$defs/DataRule"
+      },
+      "maxItems": 12,
+      "title": "Data Rules",
+      "type": "array"
+    },
+    "strategy": {
+      "default": "first",
+      "enum": [
+        "first",
+        "optimize",
+        "adaptive"
+      ],
+      "title": "Strategy",
+      "type": "string"
+    },
+    "patience": {
+      "default": 3,
+      "maximum": 4503599627370495,
+      "minimum": 1,
+      "title": "Patience",
+      "type": "integer"
+    },
+    "min_delta": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        }
+      ],
+      "default": 0,
+      "ge": 0,
+      "le": 1e+100,
+      "title": "Min Delta"
+    },
+    "goal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MetricGoal"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "unordered_arrays": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 24,
+      "title": "Unordered Arrays",
+      "type": "array"
+    },
+    "confirm_unverified": {
+      "default": false,
+      "title": "Confirm Unverified",
+      "type": "boolean"
+    },
+    "min_length": {
+      "default": 0,
+      "maximum": 120000,
+      "minimum": 0,
+      "title": "Min Length",
+      "type": "integer"
+    },
+    "max_length": {
+      "default": 120000,
+      "maximum": 120000,
+      "minimum": 1,
+      "title": "Max Length",
+      "type": "integer"
+    },
+    "format": {
+      "default": "markdown",
+      "enum": [
+        "markdown",
+        "text",
+        "json"
+      ],
+      "title": "Format",
+      "type": "string"
+    },
+    "mode": {
+      "default": "review",
+      "enum": [
+        "review",
+        "direct"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "rounds": {
+      "default": 2,
+      "maximum": 4503599627370495,
+      "minimum": 1,
+      "title": "Rounds",
+      "type": "integer"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/Material"
+      },
+      "maxItems": 12,
+      "title": "Files",
+      "type": "array"
+    }
+  },
+  "required": [
+    "instructions"
+  ],
+  "title": "Task",
+  "type": "object"
+}

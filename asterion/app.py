@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from . import __version__
+from . import __version__, execution_scope, isolation, mcp_tools
 from .data_rules import RulePreview, Source, compute, prepare_rules
 from .evolution import rank
 from .extensions import Registry
@@ -193,6 +193,30 @@ def create_app(
             "external_executors": external_executors,
         }
 
+    @app.get("/api/execution/tools")
+    async def registered():
+        return {"tools": [mcp_tools.public(v) for v in mcp_tools.registry(store.home).values()]}
+
+    @app.post("/api/execution/probe")
+    async def runtime_check():
+        if testing.locked():
+            raise Conflict("请等待当前检查结束。")
+        async with testing:
+            return {"runtime": await isolation.probe()}
+
+    @app.get("/api/skills/{uid}/history")
+    async def history(uid: str):
+        return store.history(uid)
+
+    @app.get("/api/runs/{uid}/artifacts/{number}")
+    async def artifacts(uid: str, number: int):
+        data = await asyncio.to_thread(execution_scope.archive, store.run(uid), number)
+        return Response(
+            data,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="artifacts-r{number}.zip"'},
+        )
+
     @app.post("/api/memory/suggest")
     async def suggest(query: Annotated[str, Body(max_length=35000)]):
         rows = store.note_texts()
@@ -281,7 +305,15 @@ def create_app(
 
     @app.post("/api/preview")
     async def plan(task: Task):
-        return await asyncio.to_thread(preview, task)
+        info = await asyncio.to_thread(preview, task)
+        return await asyncio.to_thread(execution_scope.view, store, task, info)
+
+    @app.get("/api/runs/{uid}/preview")
+    async def continuation(uid: str):
+        run = store.run(uid)
+        task = Task.model_validate(run["task"])
+        info = await asyncio.to_thread(preview, task)
+        return await asyncio.to_thread(execution_scope.view, store, task, info, run)
 
     @app.get("/api/library/{kind}")
     async def entries(kind: Literal["tasks", "notes"]):
@@ -324,6 +356,24 @@ def create_app(
         record["has_pending_output"] = "pending_output" in record
         record["has_pending_response"] = record.pop("pending_response", None) is not None
         record.pop("stage_data", None)
+        record.pop("pending_artifacts", None)
+        if session := record.pop("session", None):
+            record["progress"] = {
+                k: session.get(k)
+                for k in (
+                    "round",
+                    "index",
+                    "completed",
+                    "spent",
+                    "children",
+                    "folds",
+                    "attempt",
+                    "diagnostic",
+                )
+            }
+        record.pop("uncertain_calls", None)
+        if scope := record.pop("execution_scope", None):
+            record["permission"] = scope["digest"]
         record.pop("pending_output", None)
         record.pop("pending_reply", None)
         if not external_executors or record["status"] != "waiting":
@@ -355,6 +405,7 @@ def create_app(
         extension: Annotated[str, Header(alias="X-Extension")] = "",
         planner: Annotated[str, Header(alias="X-Plan-Model")] = "",
         reviewer: Annotated[str, Header(alias="X-Review-Model")] = "",
+        permission: Annotated[str, Header(alias="X-Execution-Approval")] = "",
     ):
         require_engine(engine)
         if task.data_rules:
@@ -379,6 +430,10 @@ def create_app(
                 ):
                     raise Conflict("本次提交标识已用于其他任务或配置，请重新核对后开始。")
                 return {"id": prior["id"]}
+        if task.execution:
+            scope = execution_scope.resolve(store, task)
+            execution_scope.confirm(scope, permission)
+            new["execution_scope"] = scope
         return {"id": worker.launch(new, client, ext)}
 
     @app.post("/api/runs/{uid}/resume", status_code=202)
@@ -390,9 +445,12 @@ def create_app(
         extension: Annotated[str, Header(alias="X-Extension")] = "",
         planner: Annotated[str, Header(alias="X-Plan-Model")] = "",
         reviewer: Annotated[str, Header(alias="X-Review-Model")] = "",
+        permission: Annotated[str, Header(alias="X-Execution-Approval")] = "",
     ):
         require_engine(engine)
         saved = store.run(uid)
+        if saved["task"].get("execution"):
+            execution_scope.scope_for_run(store, saved, permission)
         if saved["status"] not in ("cancelled", "failed", "interrupted"):
             raise Conflict("只能继续已停止、中断或失败的任务。")
         if engine != saved.get("engine", "api"):
@@ -415,11 +473,16 @@ def create_app(
         extension: Annotated[str, Header(alias="X-Extension")] = "",
         planner: Annotated[str, Header(alias="X-Plan-Model")] = "",
         reviewer: Annotated[str, Header(alias="X-Review-Model")] = "",
+        permission: Annotated[str, Header(alias="X-Execution-Approval")] = "",
     ):
         require_engine(engine)
         saved = store.run(uid)
+        if saved["task"].get("execution"):
+            execution_scope.scope_for_run(store, saved, permission)
         task = saved["task"]
         count = len(saved["versions"])
+        if saved.get("stop_reason") == "external":
+            raise Conflict("存在结果未明的外部操作，请先核对服务记录，再新建任务。")
         if saved["status"] != "needs_review" or task["mode"] != "review":
             raise Conflict("仅可修订已结束且仍需检查的迭代任务。")
         if engine != saved.get("engine", "api"):

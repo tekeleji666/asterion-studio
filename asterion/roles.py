@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import perf_counter
@@ -12,10 +13,20 @@ from .frontmatter import parse_frontmatter
 # Profiles can only narrow the built-in capability bounds.
 ROLE_LIMITS = {
     "planner": {"inspect", "plan", "choose_parent", "decide"},
-    "executor": {"prepare", "generate", "repair", "solve"},
+    "executor": {
+        "prepare",
+        "generate",
+        "repair",
+        "solve",
+        "files",
+        "run_python",
+        "shell",
+        "delegate",
+        "mcp",
+    },
     "verifier": {"verify", "assess", "compute"},
     "reviewer": {"review", "select"},
-    "memory": {"retrieve", "summarize", "checkpoint"},
+    "memory": {"retrieve", "summarize", "checkpoint", "evolve"},
 }
 
 
@@ -42,14 +53,18 @@ class RoleRuntime:
         }
 
     def call(self, role: str, name: str, tool: Callable, *args, **kwargs):
+        with self.audit(role, name):
+            return tool(*args, **kwargs)
+
+    @contextmanager
+    def audit(self, role, name):
         start = perf_counter()
         ok = False
         try:
             if name not in self.roles.get(role, {}).get("tools", set()):
                 raise PermissionError(f"{role} 无权执行 {name}")
-            result = tool(*args, **kwargs)
+            yield
             ok = True
-            return result
         finally:
             self.trace.append(
                 {"role": role, "tool": name, "ok": ok, "ms": round((perf_counter() - start) * 1000, 2)}

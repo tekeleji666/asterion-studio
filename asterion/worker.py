@@ -23,6 +23,9 @@ def _restore_response(saved, exc):
     if not isinstance(exc, _CheckpointError) or exc.received is None:
         return
     response = exc.received
+    if "session" in response:
+        saved["session"] = response["session"]
+        return
     phase = checkpoint(saved)
     round_number = 0 if phase == "plan" else len(saved["versions"]) + int(phase == "write")
     if (phase, round_number) != (response["phase"], response["round"]):
@@ -47,6 +50,8 @@ def _merge_call(saved, run):
 
 def new_run(task, client, extension=None, *, manual=False):
     validate_goal(task, extension)
+    if task.execution and (client is None or manual):
+        raise Issue("高级任务只允许由配置的模型 API 执行。")
     local = client is None and not manual
     if local and not (extension and extension.solve):
         raise Issue("没有可用的本机求解器。")
@@ -175,12 +180,51 @@ class Worker:
             except Exception as exc:
                 raise _CheckpointError(received) from exc
 
+        async def ask(
+            system, content, *, detail="", phase="write", n=0, tools=(), turns=(), final=False
+        ):
+            step = PHASES[phase] + " · " + run["models"][phase]
+            if detail:
+                step += " · " + detail
+            if n:
+                step = f"第 {n} 轮 · " + step
+            run["requests"] += 1
+            call = {"phase": phase, "round": n, "status": "pending"}
+            if detail:
+                call["detail"] = detail
+            event("request", step, request=call)
+            started = perf_counter()
+            try:
+                if tools:
+                    answer = await client.ask(
+                        system, content, phase=phase, tools=tools, turns=turns, final=final
+                    )
+                else:
+                    answer = await client.ask(system, content, phase=phase)
+            except Exception:
+                call["status"] = "failed"
+                raise
+            finally:
+                call["elapsed_ms"] = round((perf_counter() - started) * 1000)
+            call.update(status="received", tokens=answer.tokens)
+            if answer.tokens is None:
+                run["missing_usage"] += 1
+            else:
+                run["tokens"] += answer.tokens
+            return answer
+
         try:
             workflow = (
                 await asyncio.to_thread(Workflow._from_run, run, extension)
                 if run["task"].get("data_rules")
                 else Workflow._from_run(run, extension)
             )
+            agent = None
+            if run["task"].get("execution"):
+                from .runtime import AgentRuntime
+
+                agent = AgentRuntime(self.store, run, workflow, client, ask, event)
+                await agent.prepare()
             if extension:
                 run["stage"] = "prepare"
                 while name := await asyncio.to_thread(workflow.prepare_step):
@@ -222,24 +266,15 @@ class Worker:
                     step = PHASES[phase] + " · " + run["models"][phase]
                     if turn.round:
                         step = f"第 {turn.round} 轮 · " + step
-                    run["requests"] += 1
-                    call = {"phase": phase, "round": turn.round, "status": "pending"}
-                    event("request", step, request=call)
-                    started = perf_counter()
-                    try:
-                        answer = await client.ask(turn.system, turn.content, phase=phase)
-                    except Exception:
-                        call["status"] = "failed"
-                        raise
-                    finally:
-                        call["elapsed_ms"] = round((perf_counter() - started) * 1000)
-                    call.update(status="received", tokens=answer.tokens)
-                    if answer.tokens is None:
-                        run["missing_usage"] += 1
+                    if agent and phase == "write":
+                        answer_text = await agent.generate(turn)
                     else:
-                        run["tokens"] += answer.tokens
-                    answer_text = answer.text
-                    received = {"phase": phase, "round": turn.round, "answer": answer_text}
+                        content = turn.content
+                        if agent:
+                            content += agent.reference
+                        answer = await ask(turn.system, content, phase=phase, n=turn.round)
+                        answer_text = answer.text
+                        received = {"phase": phase, "round": turn.round, "answer": answer_text}
                 if phase == "write":
                     if (
                         not isinstance(answer_text, str)
@@ -275,6 +310,9 @@ class Worker:
                     await asyncio.to_thread(workflow.submit, turn, answer_text)
                 else:
                     workflow.submit(turn, answer_text)
+                if phase == "write":
+                    run.pop("session", None)
+                    run.pop("pending_artifacts", None)
                 run.pop("pending_output", None)
                 run.pop("pending_reply", None)
                 run.pop("pending_response", None)
@@ -282,7 +320,9 @@ class Worker:
                 event("done", step + " · 完成")
             run["stage"] = "done"
             run["stop_reason"] = workflow.stop_reason
-            passed = workflow.best["ok"]
+            passed = workflow.best["ok"] and run["stop_reason"] != "external"
+            if passed and agent:
+                await agent.learn(workflow.best)
             run["status"] = "completed" if passed else "needs_review"
             event("finish", "已完成" if passed else "存在未满足的条件，等待人工检查")
         except asyncio.CancelledError:

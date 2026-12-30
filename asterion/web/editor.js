@@ -7,6 +7,16 @@ import {
   readDelta,
   policySummary,
 } from "./iteration.js"
+import {
+  setup,
+  applyExecution,
+  testRuntime,
+  selector,
+  metricOf,
+  budget as limit,
+  perRound,
+  permission,
+} from "./execution.js"
 import { showConfig } from "./config.js"
 import { editRule, listRules, materialEvidence, ruleIssue } from "./data-rules.js"
 import { showRoles, toolInfo, extensionFor, extensionOptions, metricName } from "./tools.js"
@@ -66,7 +76,6 @@ const lines = (s) =>
     .split(/\r?\n/)
     .map((x) => x.trim())
     .filter(Boolean)
-const limit = (t) => (t.mode === "direct" ? 1 : 1 + 2 * t.rounds)
 const onEditor = () => !!$("instructions")
 
 export function memoryQuery() {
@@ -198,16 +207,16 @@ export function syncModel() {
   $("execute-task").innerHTML =
     `${icon(missing ? "plug" : "play", 15)}${missing ? "配置 API" : "运行任务"}<kbd>Ctrl ↵</kbd>`
 }
-function stageArt(direct, local) {
+function stageArt(direct, local, advanced) {
   const stages = direct
     ? [
         [58, "输入", 0],
-        [166, local ? "求解" : "生成", 1],
+        [166, local ? "求解" : advanced ? "执行" : "生成", 1],
         [274, "检查", 2],
       ]
     : [
         [58, local ? "准备" : "规划", 0],
-        [166, local ? "求解" : "生成", 1],
+        [166, local ? "求解" : advanced ? "执行" : "生成", 1],
         [274, local ? "复算" : "复核", 2],
       ]
   const items = stages
@@ -255,7 +264,11 @@ function updateMode() {
   const direct = draft.mode === "direct"
   for (const b of document.querySelectorAll('[data-act="mode"]'))
     b.setAttribute("aria-pressed", String(b.dataset.id === draft.mode))
-  const { engine, ext } = engineKey ? extensionFor(engineKey) : { engine: "" }
+  const { engine, ext: plugin } = engineKey ? extensionFor(engineKey) : { engine: "" }
+  const ext = metricOf(draft, plugin)
+  $("engine-choice").hidden = engine !== "api"
+  $("format").disabled = draft.execution?.kind === "ml"
+  $("engine-choice").innerHTML = selector(draft)
   $("engine-missing").hidden = !!engineKey
   updateGoal(ext)
   const local = engine === "local"
@@ -268,7 +281,7 @@ function updateMode() {
   $("adaptive-box").hidden = !adaptive
   $("delta-row").hidden = !adaptive || !(ext?.metric || draft.min_delta)
   $("delta-label").textContent = ext?.metric ? "最小改进值" : "最小改进值（无指标）"
-  $("process").innerHTML = stageArt(direct, local)
+  $("process").innerHTML = stageArt(direct, local, draft.execution)
   $("process-text").textContent = direct
     ? local
       ? "求解一次，按本机规则和插件验收。"
@@ -291,13 +304,17 @@ function updateMode() {
       : "逐条复核，每行一条"
   document.querySelector('[data-act="mode"][data-id="direct"]').textContent = local ? "单次求解" : "直接生成"
   document.querySelector('[data-act="mode"][data-id="review"]').textContent = local ? "多轮求解" : "迭代复核"
+  if (draft.execution && !local) {
+    document.querySelector('[data-act="mode"][data-id="direct"]').textContent = "单轮执行"
+    if (direct) $("process-text").textContent = "执行一轮并核对程序结果，跳过独立规划和模型复核。"
+  }
   $("preview-label").textContent = local ? "预览输入" : "预览请求"
   updateCount()
 }
 function updateCount() {
   const invalid = invalidField(draft)
   const valid = isCount(draft.rounds)
-  const metric = engineKey && extensionFor(engineKey).ext?.metric
+  const metric = metricOf(draft, engineKey && extensionFor(engineKey).ext)?.metric
   $("less").disabled = valid && draft.rounds <= 1
   $("more").disabled = valid && draft.rounds >= maxRounds
   for (const key of ["rounds", "patience", "min_delta"])
@@ -386,6 +403,7 @@ export function showEditor() {
   ${extensionOptions(engineKey)}
   <p id="engine-missing" class="hint red" hidden>原插件不可用，请重新选择验收规则。</p>
   <div id="model-setting"><div id="link-model"></div></div>
+  <div id="engine-choice"></div>
   <div class="mode">
     <div class="switch" role="group" aria-label="运行方式">${btn("mode", "直接生成", "", "", "direct")}${btn("mode", "迭代复核", "", "", "review")}</div>
     <div class="graph" id="process"></div>
@@ -456,7 +474,7 @@ export function editorInput(e) {
       .filter((x) => x.trim().length)
       .map((x) => (x.trim() === "$" ? "" : x))
   else if (el.id === "goal") {
-    const ext = engineKey ? extensionFor(engineKey).ext : null
+    const ext = metricOf(draft, engineKey ? extensionFor(engineKey).ext : null)
     if (!ext?.metric || !matchesGoal(draft, ext)) return
     goalText = el.value
     draft.goal = goalText.trim()
@@ -632,13 +650,15 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
   const { engine, ext } = extensionFor(key)
   const local = engine === "local"
   const resume = Boolean(run)
-  if (!onlyPreview && !matchesGoal(task, ext))
+  if (task.execution && engine !== "api") throw Error("高级任务需要模型 API。")
+  if (task.execution?.kind === "ml" && ext) throw Error("机器学习任务使用内置评分，请取消其他插件。")
+  if (!onlyPreview && !matchesGoal(task, metricOf(task, ext)))
     throw Error("目标值需要匹配的指标插件，请重新选择验收插件或清除目标。")
-  if (!onlyPreview && task.min_delta && !ext?.metric)
+  if (!onlyPreview && task.min_delta && !metricOf(task, ext)?.metric)
     throw Error("请为最小改进值选择带指标的插件，或清空该值。")
   const extInfo =
     (task.mode === "review" && task.strategy === "adaptive"
-      ? `<p class="hint">自主迭代 · 最多 ${task.rounds} 轮。${esc(policySummary(task, ext?.metric))}${engine === "manual" ? "最多 " + limit(task) + " 次交接。" : ""}</p>`
+      ? `<p class="hint">自主迭代 · 最多 ${task.rounds} 轮。${esc(policySummary(task, metricOf(task, ext)?.metric))}${engine === "manual" ? "最多 " + limit(task) + " 次交接。" : ""}</p>`
       : "") +
     (task.goal
       ? `<p class="hint">通过验收且 ${esc(goalLabel(task.goal))}${esc(task.goal.value)} 时，提前结束寻优。</p>`
@@ -686,7 +706,10 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
     )
     return
   }
-  const [p, s] = await Promise.all([api("preview", "POST", task), settings || api("settings")])
+  const [p, s] = await Promise.all([
+    run && task.execution ? api("runs/" + run.id + "/preview") : api("preview", "POST", task),
+    settings || api("settings"),
+  ])
   if (!stillCurrent()) return
   state.settings = s
   if (!run && !onlyPreview && !s.ready) return showConfig(s)
@@ -700,20 +723,27 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
       s.protocol === run.protocol)
   const ok = s.ready && matches
   const revision = run?.revisions?.at(-1)
-  const cap = revision ? Math.min(p.max_calls, 1 + 2 * revision.round) : p.max_calls
+  const cap = revision
+    ? Math.min(
+        p.max_calls,
+        1 + (1 + perRound(task.execution)) * revision.round + Number(!!task.execution?.skill)
+      )
+    : p.max_calls
   const remaining = resume
-    ? Math.max(
+    ? (p.remaining_calls ??
+      Math.max(
         0,
         cap -
           Number(!!run.has_pending_output || !!run.has_pending_response) -
           Number(!!run.plan) -
           run.versions.reduce((n, v) => n + 1 + Number(!!v.review), 0)
-      )
+      ))
     : p.max_calls
   const cost = resume
     ? `继续后最多新增 ${remaining} 次请求。已保存的答复会复用，未收到答复的请求可能重复计费。${revision ? "本轮会继续使用你明确填写的修改要求。" : ""}`
-    : `最多发起 ${p.max_calls} 次请求。任务说明和材料会发送给服务商${task.mode === "review" ? "，后续还会发送计划、候选结果和复核意见" : ""}，可能产生费用。`
-  sending = !onlyPreview && ok ? { task, id: run?.id, settings: s, engine, ext } : null
+    : `最多发起 ${p.max_calls} 次请求。${task.execution?.kind === "ml" ? "将发送任务说明、字段、划分信息和后续执行反馈，训练表不会作为附件发送" : "任务说明和材料会发送给服务商"}${task.mode === "review" ? "，后续还会发送计划、候选结果和复核意见" : ""}，可能产生费用。`
+  sending =
+    !onlyPreview && ok ? { task, id: run?.id, settings: s, engine, ext, approval: p.scope?.digest } : null
   const preview = `<div class="meta"><strong>${esc(nameFor(task))}</strong><span>${task.files.length} 份材料 · ${formats[task.format]}</span></div>
  ${
    !onlyPreview
@@ -724,6 +754,7 @@ export async function confirmRun({ onlyPreview = false, run = null } = {}) {
  <p class="hint">${cost}</p>`
      : `<p class="hint">这是本机生成的首条请求预览。${task.mode === "review" ? "后续请求还会带上计划、候选结果和复核意见。" : ""}当前没有向模型发送任何内容。</p>`
  }
+ ${permission(task, p)}
  ${extInfo}
  <details class="request" ${onlyPreview ? "open" : ""}><summary>${icon("right", 15)}${resume ? "原任务首条请求" : "查看首条请求"} · ${p.first === "plan" ? "规划" : "生成"}</summary><pre>${esc(p.system)}\n\n${esc(p.content)}</pre></details>`
   modal(
@@ -760,6 +791,7 @@ async function send() {
   const { task, id, settings: s, engine, ext } = payload
   if (engine === "api" && !s?.ready) throw Error("请先配置模型 API。")
   const headers = runHeaders(engine, ext, s)
+  if (payload.approval) headers["X-Execution-Approval"] = payload.approval
   if (!id) {
     payload.requestId ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) =>
       x.toString(16).padStart(2, "0")
@@ -788,7 +820,7 @@ async function send() {
 async function evaluate() {
   validate(draft)
   const { ext } = extensionFor(engineKey)
-  if (!matchesGoal(draft, ext)) throw Error("请为目标选择匹配的指标插件，或清除目标。")
+  if (!matchesGoal(draft, metricOf(draft, ext))) throw Error("请为目标选择匹配的指标插件，或清除目标。")
   const token = modalToken(),
     epoch = state.routeEpoch,
     snapshot = serial,
@@ -919,7 +951,25 @@ function commitRule(rule, index, rename = false) {
   setDirty()
   toast("已绑定复算规则，生成后会自动核对。")
 }
+function applyCapabilities(execution) {
+  const next = { ...draft, execution }
+  if (!matchesGoal(next, metricOf(next, engineKey ? extensionFor(engineKey).ext : null))) {
+    throw Error("当前目标与新方式不兼容。请先清除原目标。")
+  }
+  if (draft.min_delta && !metricOf(next, engineKey ? extensionFor(engineKey).ext : null)?.metric)
+    throw Error("请先清除最小改进值。")
+  if (execution?.kind === "ml") {
+    draft.format = "json"
+    engineKey = "api:"
+  }
+  draft.execution = execution
+  setDirty()
+  showEditor()
+}
 export const editorActions = {
+  execution: () => setup(draft, applyCapabilities),
+  "apply-execution": applyExecution,
+  "check-runtime": testRuntime,
   "new-rule": () => editRule(draft, -1, commitRule, attach),
   "edit-rule": (id) => editRule(draft, Number(id), commitRule, attach),
   "remove-rule": (id) => {

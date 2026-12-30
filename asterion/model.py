@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ import httpx
 from pydantic import Field, field_validator, model_validator
 
 from .tasks import Issue, Strict, parse_json
+from .tool_protocol import ToolAnswer, attach, unpack_calls
 
 PATHS = {"chat": "/chat/completions", "responses": "/responses", "messages": "/messages"}
 BASE = "https://api.openai.com/v1"
@@ -239,7 +241,9 @@ class Client:
     key: str = field(repr=False)
     transport: object = field(default=None, repr=False)
 
-    async def ask(self, system: str, prompt: str, *, phase: str = "write") -> Answer:
+    async def ask(
+        self, system: str, prompt: str, *, phase: str = "write", tools=(), turns=(), final=False
+    ) -> Answer | ToolAnswer:
         headers = {"Accept": "application/json"}
         body = {"model": self.cfg.roles()[phase]}
         if self.cfg.protocol == "messages":
@@ -256,6 +260,8 @@ class Client:
                         {"role": "user", "content": prompt},
                     ]
                 )
+        if tools:
+            attach(self.cfg.protocol, body, tools, turns, final=final)
         try:
             async with asyncio.timeout(self.cfg.timeout):
                 async with (
@@ -292,6 +298,12 @@ class Client:
             parsed = parse_json(raw.decode("utf-8-sig"))
         except (ValueError, UnicodeError):
             raise Issue("服务返回的内容不是 JSON，请核对 API 基础地址。") from None
+        if tools and (step := unpack_calls(self.cfg.protocol, parsed)):
+            if len(self.key) >= 6 and self.key in json.dumps(
+                [step.assistant, step.calls], ensure_ascii=False
+            ):
+                raise Issue("工具消息含当前密钥，已阻止执行。")
+            return step
         answer = unpack_text(self.cfg.protocol, parsed)
         if len(self.key) >= 6 and self.key in answer.text:
             raise Issue("返回文本含当前密钥，已阻止写入记录。请检查服务配置。")

@@ -46,6 +46,7 @@ export const reasons = {
   accepted: "已通过验收",
   budget: "已用完设定轮次",
   stalled: "连续无显著改进",
+  external: "外部操作待核对",
   blocked: "复核建议补充信息",
   confirmation: "等待人工确认",
   revision: "已完成本次修订",

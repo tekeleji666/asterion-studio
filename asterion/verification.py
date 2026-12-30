@@ -89,11 +89,16 @@ def _evaluate(task, output, roles, validators, extension, cache, measurements, r
                 "direction": extension.direction,
             }
             quality = assessment.score if extension.direction == "max" else -assessment.score
+    unchecked = [name for name in task.local_criteria() if name not in facts]
+    if task.execution:
+        unchecked.append("仅检查已提供的文本，实际执行过程及工作文件需要在原运行中核对。")
+        if task.execution.kind == "ml":
+            unchecked.append("无法凭粘贴的输出复算验证集指标，请核对原运行的独立评分。")
     return {
         "output": output,
         "checks": checks,
         "facts": facts,
-        "unchecked": [name for name in task.local_criteria() if name not in facts],
+        "unchecked": unchecked,
         "metric": metric,
         "quality": quality,
         "evidence": assessment.evidence,

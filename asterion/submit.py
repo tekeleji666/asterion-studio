@@ -87,9 +87,13 @@ def _confirm(task, cfg, extension, request_id, yes):
             print(f"{label}模型  {roles[role]}", file=sys.stderr)
     if extension:
         print(f"验收插件  {extension}，插件可以读取任务与结果。", file=sys.stderr)
+    content = (
+        "将发送任务说明、验收要求、字段和执行反馈。工具返回值可能包含表格数据。"
+        if task.execution and task.execution.kind == "ml"
+        else f"将发送任务说明、验收要求和 {len(task.files)} 份材料。"
+    )
     print(
-        f"将发送任务说明、验收要求和 {len(task.files)} 份材料。"
-        f"本次最多 {task.limit()} 次模型请求，服务商可能计费。",
+        content + f"本次最多 {task.limit()} 次模型请求，服务商可能计费。",
         file=sys.stderr,
     )
     print(f"提交标识  --request-id {request_id}", file=sys.stderr, flush=True)
@@ -114,6 +118,7 @@ def submit(
     max_requests: int | None = None,
     request_id: str | None = None,
     yes: bool = False,
+    allow_execution: bool = False,
 ) -> dict[str, str]:
     if request_id is None:
         request_id = secrets.token_hex(16)
@@ -147,6 +152,28 @@ def submit(
     ) as client:
         cfg = _connection(client)
         _verify_extension(client, task, extension)
+        approval = ""
+        if task.execution:
+            if yes and not allow_execution:
+                raise Issue("自动运行高级任务需要显式指定 --allow-execution。")
+            try:
+                response = client.post("preview", json=task.model_dump())
+                response.raise_for_status()
+                scope = response.json()["scope"]
+                approval = scope["digest"]
+                print("执行权限  " + task.execution.model_dump_json(), file=sys.stderr)
+                print("外部工具  " + json.dumps(scope["external"], ensure_ascii=False), file=sys.stderr)
+                print(
+                    "将引用的经验与已有技能版本  "
+                    + json.dumps(
+                        [n["title"] for n in scope["notes"]]
+                        + ([scope["prior"]["title"]] if scope["prior"] else []),
+                        ensure_ascii=False,
+                    ),
+                    file=sys.stderr,
+                )
+            except (KeyError, ValueError, TypeError, httpx.HTTPError):
+                raise Issue("工作台无法确认执行范围，请核对任务、模型和已注册工具。") from None
         _confirm(task, cfg, extension, request_id, yes)
         # Check again after a potentially long confirmation. The service also
         # compares the confirmed endpoint and role models before accepting work.
@@ -161,6 +188,8 @@ def submit(
             "X-Review-Model": cfg.reviewer_model,
             "Idempotency-Key": request_id,
         }
+        if approval:
+            headers["X-Execution-Approval"] = approval
         try:
             response = client.post("runs", json=task.model_dump(), headers=headers)
             if response.status_code == 202 and response.json().get("id") == request_id:

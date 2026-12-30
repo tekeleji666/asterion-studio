@@ -10,6 +10,12 @@ const tools = {
   generate: "编写生成请求",
   repair: "修复字段",
   solve: "运行求解器",
+  run_python: "隔离执行 Python",
+  files: "读写任务文件",
+  shell: "隔离 Shell",
+  delegate: "创建子任务",
+  mcp: "外部工具",
+  evolve: "提炼技能",
   review: "复核标准",
   select: "比较版本",
   compute: "按材料复算",
@@ -34,7 +40,7 @@ export async function showRoles() {
   const data = await api("extensions")
   modal(
     "角色与工具",
-    `<p class="hint">每个角色只能使用列出的工具。规划、生成与复核可以分别配置模型。经验检索、规则验收与记录保存均在工作区内完成。</p>
+    `<p class="hint">列出各角色的能力上限。只有在执行方式中启用并确认后才能调用对应工具。规划、生成与复核可以分别配置模型。经验检索、规则验收与记录保存均在工作区内完成。</p>
     <dl class="role-list">${Object.entries(data.roles)
       .map(
         ([id, spec]) =>

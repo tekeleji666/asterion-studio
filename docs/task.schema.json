@@ -71,6 +71,127 @@
       "title": "DataRule",
       "type": "object"
     },
+    "Execution": {
+      "additionalProperties": false,
+      "description": "Opt-in. A task describes capabilities, never grants them or supplies executable files.",
+      "properties": {
+        "kind": {
+          "default": "tools",
+          "enum": [
+            "tools",
+            "python",
+            "ml"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "stages": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Stages",
+          "type": "array"
+        },
+        "deliverables": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Deliverables",
+          "type": "array"
+        },
+        "dataset": {
+          "default": "",
+          "maxLength": 100,
+          "title": "Dataset",
+          "type": "string"
+        },
+        "target": {
+          "default": "",
+          "maxLength": 120,
+          "title": "Target",
+          "type": "string"
+        },
+        "metric": {
+          "default": "accuracy",
+          "enum": [
+            "accuracy",
+            "auc",
+            "rmse",
+            "mae"
+          ],
+          "title": "Metric",
+          "type": "string"
+        },
+        "repairs": {
+          "default": 2,
+          "maximum": 6,
+          "minimum": 0,
+          "title": "Repairs",
+          "type": "integer"
+        },
+        "seconds": {
+          "default": 15,
+          "maximum": 60,
+          "minimum": 1,
+          "title": "Seconds",
+          "type": "integer"
+        },
+        "extra_requests": {
+          "default": 6,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Extra Requests",
+          "type": "integer"
+        },
+        "children": {
+          "default": 2,
+          "maximum": 12,
+          "minimum": 0,
+          "title": "Children",
+          "type": "integer"
+        },
+        "python": {
+          "default": false,
+          "title": "Python",
+          "type": "boolean"
+        },
+        "shell": {
+          "default": false,
+          "title": "Shell",
+          "type": "boolean"
+        },
+        "mcp": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Mcp",
+          "type": "array"
+        },
+        "memory_chars": {
+          "default": 12000,
+          "maximum": 60000,
+          "minimum": 2000,
+          "title": "Memory Chars",
+          "type": "integer"
+        },
+        "recall": {
+          "default": false,
+          "title": "Recall",
+          "type": "boolean"
+        },
+        "skill": {
+          "default": "",
+          "maxLength": 80,
+          "title": "Skill",
+          "type": "string"
+        }
+      },
+      "title": "Execution",
+      "type": "object"
+    },
     "Material": {
       "additionalProperties": false,
       "properties": {
@@ -138,6 +259,17 @@
       "default": 1,
       "title": "Version",
       "type": "integer"
+    },
+    "execution": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Execution"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "title": {
       "default": "",

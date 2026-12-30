@@ -180,8 +180,84 @@ class Revision(Strict):
         return value.strip()
 
 
+class Execution(Strict):
+    """Opt-in. A task describes capabilities, never grants them or supplies executable files."""
+
+    kind: Literal["tools", "python", "ml"] = "tools"
+    stages: list[str] = Field(default_factory=list, max_length=12)
+    deliverables: list[str] = Field(default_factory=list, max_length=12)
+    dataset: str = Field(default="", max_length=100)
+    target: str = Field(default="", max_length=120)
+    metric: Literal["accuracy", "auc", "rmse", "mae"] = "accuracy"
+    repairs: int = Field(default=2, ge=0, le=6)
+    seconds: int = Field(default=15, ge=1, le=60)
+    extra_requests: int = Field(default=6, ge=0, le=100)
+    children: int = Field(default=2, ge=0, le=12)
+    python: bool = False
+    shell: bool = False
+    mcp: list[str] = Field(default_factory=list, max_length=16)
+    memory_chars: int = Field(default=12000, ge=2000, le=60000)
+    recall: bool = False
+    skill: str = Field(default="", max_length=80)
+
+    @model_validator(mode="after")
+    def constraints(self):
+        if self.deliverables:
+            from .isolation import validate_files
+
+            if self.kind == "ml":
+                raise Issue("机器学习任务使用固定产物列表。")
+            names = {name: "" for name in self.deliverables}
+            validate_files(names)
+            if len(names) != len(self.deliverables) or (
+                self.kind == "python"
+                and {"previous.txt", *(s + ".py" for s in self.pipeline())} & set(names)
+            ):
+                raise Issue("交付文件不能重名或占用流水线内部文件。")
+        if self.stages and self.kind != "python":
+            raise Issue("只有 Python 流水线可以指定阶段。")
+        if any(
+            not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", n)
+            or n in ("studio_ml", "sitecustomize", "usercustomize")
+            for n in self.stages
+        ) or len(set(self.stages)) != len(self.stages):
+            raise Issue("阶段名需用小写字母开头，仅含小写字母、数字和下划线，长度 1–32，且不可重复。")
+        if self.kind == "ml":
+            if not self.dataset.lower().endswith((".csv", ".tsv")) or not self.target.strip():
+                raise Issue("请指定训练表格和目标列。")
+            safe_name(self.dataset)
+        elif self.dataset or self.target:
+            raise Issue("只有机器学习任务可以指定表格和目标列。")
+        if any(not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", n) for n in self.mcp) or len(
+            set(self.mcp)
+        ) != len(self.mcp):
+            raise Issue("外部工具名称必须是已注册的唯一标识。")
+        if not self.extra_requests and (self.kind == "tools" or self.shell or self.mcp):
+            raise Issue("工具调用需要至少一次额外请求。")
+        if self.skill and (self.skill != self.skill.strip() or not self.skill.isprintable()):
+            raise Issue("请填写单行技能名称。")
+        return self
+
+    def pipeline(self):
+        if self.kind == "ml":
+            return ["features", "train", "ensemble"]
+        return (self.stages or ["main"]) if self.kind == "python" else []
+
+    @property
+    def isolated(self):
+        return bool(self.pipeline() or self.python or self.shell)
+
+    def per_round(self):
+        return (len(self.pipeline()) * (1 + self.repairs) or 1) + self.extra_requests
+
+    @property
+    def direction(self):
+        return "min" if self.metric in ("mae", "rmse") else "max"
+
+
 class Task(Strict):
     version: Literal[1] = 1
+    execution: Execution | None = None
     title: str = Field(default="", max_length=120)
     instructions: str = Field(min_length=1, max_length=30000)
     criteria: list[Line] = Field(default_factory=list, max_length=12)
@@ -239,6 +315,11 @@ class Task(Strict):
 
     @model_validator(mode="after")
     def validate_task(self):
+        if self.execution:
+            if self.limit() > 2**53 - 1:
+                raise Issue("模型请求预算过大，请减少轮数。")
+            if self.execution.kind == "ml" and (self.format != "json" or self.data_rules):
+                raise Issue("机器学习以程序计算的 JSON 指标交付，不支持另行绑定材料复算。")
         if self.min_delta and (self.mode != "review" or self.strategy != "adaptive"):
             raise Issue("最小改进值只适用于自主迭代。")
         if self.goal and (self.mode != "review" or self.strategy == "first"):
@@ -301,7 +382,9 @@ class Task(Strict):
         return self.criteria or ([DUTY] if self.confirm_unverified else [])
 
     def limit(self) -> int:
-        return 1 if self.mode == "direct" else 1 + 2 * self.rounds
+        steps = self.execution.per_round() if self.execution else 1
+        learn = int(bool(self.execution and self.execution.skill))
+        return steps + learn if self.mode == "direct" else 1 + (steps + 1) * self.rounds + learn
 
 
 class Candidate(Strict):
@@ -524,6 +607,8 @@ def export_task(task: Task, with_files: bool = True) -> bytes:
     out = io.BytesIO()
     # Keep ordinary task archives readable by strict v1.0 importers.
     exclude = {"files"}
+    if not task.execution:
+        exclude.add("execution")
     if task.patience == DEFAULT_PATIENCE:
         exclude.add("patience")
     if not task.min_delta:

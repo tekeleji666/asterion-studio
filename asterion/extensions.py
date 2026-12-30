@@ -128,6 +128,13 @@ class Extension:
 
 
 def validate_goal(task, extension):
+    if task.execution and task.execution.kind == "ml":
+        ex = task.execution
+        if extension:
+            raise Issue("机器学习任务已内置独立评分，请取消其他验收插件。")
+        if task.goal and (task.goal.name != ex.metric or task.goal.direction != ex.direction):
+            raise Issue("目标与机器学习指标不匹配。")
+        return
     if task.min_delta and not (extension and extension.metric):
         raise Issue("最小改进值需要带实测指标的插件，请先选择插件或将该值清零。")
     goal = task.goal

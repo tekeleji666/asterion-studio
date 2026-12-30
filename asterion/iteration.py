@@ -105,7 +105,9 @@ def assess_round(run):
     patience = task.get("patience", DEFAULT_PATIENCE)
     # An explicit revision is a separate one-round instruction, never a new loop.
     stop = None
-    if goal_reached(task, winner):
+    if (last.get("artifacts") or {}).get("unconfirmed"):
+        stop = "external"
+    elif goal_reached(task, winner):
         stop = "goal"
     elif needs_confirmation(last, include_local=True):
         stop = "confirmation"

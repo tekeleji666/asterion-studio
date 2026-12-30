@@ -10,6 +10,7 @@ import {
   close,
   toast,
   formats,
+  download,
   state,
   date,
   tag,
@@ -178,12 +179,31 @@ export function noteEditor(data = {}, doc = null) {
  <label>内容<textarea id="note-text" rows="9" maxlength="12000" placeholder="写下下一次仍然有用的原则、限制或方法"></textarea></label></div>
  ${data.evidence ? `<button type="button" class="btn bare small blue" id="append-evidence">${icon("plus", 16)}附上人工裁定依据</button>` : ""}
  ${data.candidate ? `<button type="button" class="btn bare small blue" id="append-result">${icon("plus", 16)}附上本轮结果原文</button>` : ""}
- <p class="hint">经验仅保存在工作区。手动引用后，一份独立副本会加到任务材料中。</p>`,
-    btn("close", "取消") + btn("save-note", "保存经验", "save", "primary")
+ ${doc ? '<div id="skill-history"></div>' : ""}
+ <p class="hint">手动引用会复制到任务材料。开启自动检索后，匹配的内容会在确认页列出。</p>`,
+    (doc ? btn("download-skill", "导出 SKILL.md", "import", "bare small align-left") : "") +
+      btn("close", "取消") +
+      btn("save-note", "保存经验", "save", "primary")
   )
   $("note-text").value = data.text || ""
   const session = { doc, token: modalToken(), baseline: noteFields(), saving: false }
   noteSession = session
+  if (doc)
+    api("skills/" + doc.id + "/history")
+      .then((rows) => {
+        if (!isCurrentModal(session.token) || !rows.length) return
+        $("skill-history").innerHTML =
+          `<p class="hint">自动提炼历史 · 手动保存后会保留你的修改，后续提炼不会覆盖。</p>` +
+          rows
+            .map(
+              (r) =>
+                `<details><summary>${icon("right", 14)}第 ${r.revision} 版 · ${date(r.updated)}</summary><pre>${esc(r.doc.text)}</pre></details>`
+            )
+            .join("")
+      })
+      .catch(() => {
+        if (isCurrentModal(session.token)) $("skill-history").textContent = "经验历史暂时无法读取。"
+      })
   guardModalClose(session.token, () => {
     if (session.saving) {
       toast("正在保存经验，请稍候。", true)
@@ -283,7 +303,7 @@ async function pickNote() {
   if (!selectable.length) {
     modal(
       "引用经验",
-      "<p>经验库还是空的。可导入 SKILL.md、普通 Markdown 或 TXT，确认后保存。只导入文本。</p>",
+      "<p>经验库还是空的。可导入 Markdown、TXT 或技能 ZIP。压缩包只读取 SKILL.md 和 references 下的 Markdown、TXT，确认后保存。</p>",
       btn("close", "返回") +
         btn("import-note", "导入经验", "import") +
         btn("new-note", "添加经验", "plus", "primary")
@@ -319,6 +339,16 @@ export function libraryInput(e) {
   if (e.target.id === "note-query") filterNotes()
 }
 export const libraryActions = {
+  "download-skill": () => {
+    const { title, text } = noteFields()
+    if (!title.trim() || !text.trim()) throw Error("请输入完整名称和内容。")
+    download(
+      new Blob(["---\nname: " + title.trim() + "\n---\n\n" + text.trim() + "\n"], {
+        type: "text/markdown;charset=utf-8",
+      }),
+      "SKILL.md"
+    )
+  },
   "open-task": (id) => openTask(id, false),
   duplicate: (id) => openTask(id, true),
   "open-run": (id) => {

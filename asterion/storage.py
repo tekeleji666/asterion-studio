@@ -46,6 +46,10 @@ class Store:
                   doc TEXT NOT NULL, updated INTEGER NOT NULL, revision INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS by_kind ON entries(kind,updated DESC);
+                CREATE TABLE IF NOT EXISTS skill_versions(
+                    run TEXT PRIMARY KEY, note TEXT NOT NULL, revision INTEGER NOT NULL,
+                    doc TEXT NOT NULL, updated INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS runs(
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
                     started INTEGER NOT NULL, updated INTEGER NOT NULL, summary TEXT NOT NULL, doc TEXT NOT NULL
@@ -129,6 +133,65 @@ class Store:
             )
             if not r.rowcount:
                 raise Conflict("记录已删除或被修改，请刷新重试。")
+            if kind == "notes":
+                db.execute("DELETE FROM skill_versions WHERE note=?", (uid,))
+
+    def history(self, note):
+        self.get("notes", note)
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT revision,doc,updated,run FROM skill_versions WHERE note=? ORDER BY revision DESC",
+                (note,),
+            )
+            return [{**dict(row), "doc": json.loads(row["doc"])} for row in rows]
+
+    def learned(self, title):
+        # Only grow an auto-created skill whose latest version was not manually edited.
+        with closing(self.connect()) as db:
+            row = db.execute(
+                """SELECT e.id,e.revision,e.doc FROM entries e JOIN skill_versions s
+                ON s.note=e.id AND s.revision=e.revision WHERE e.kind='notes' AND e.title=?
+                ORDER BY e.updated DESC LIMIT 1""",
+                (title,),
+            ).fetchone()
+            return (
+                {"id": row["id"], "revision": row["revision"], **json.loads(row["doc"])}
+                if row
+                else None
+            )
+
+    def keep_skill(self, run, note, base):
+        stamp = now()
+        doc = encode(note)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute(
+                "SELECT note,revision FROM skill_versions WHERE run=?", (run,)
+            ).fetchone()
+            if prior:
+                return {"id": prior["note"], "revision": prior["revision"]}
+            if base:
+                uid = base["id"]
+                revision = base["revision"] + 1
+                done = db.execute(
+                    """UPDATE entries SET doc=?,updated=?,revision=? WHERE kind='notes'
+                      AND id=? AND title=? AND revision=?""",
+                    (doc, stamp, revision, uid, note["title"], base["revision"]),
+                )
+                if not done.rowcount:
+                    raise Conflict("原经验已变更，提取结果留在运行记录中，未覆盖当前经验。")
+            else:
+                revision = 1
+                uid = ident()
+                if db.execute(
+                    "SELECT 1 FROM entries WHERE kind='notes' AND title=?", (note["title"],)
+                ).fetchone():
+                    raise Conflict("已有同名经验，提取结果留在运行记录中，未覆盖原文。")
+                db.execute(
+                    "INSERT INTO entries VALUES(?,?,?,?,?,1)", (uid, "notes", note["title"], doc, stamp)
+                )
+            db.execute("INSERT INTO skill_versions VALUES(?,?,?,?,?)", (run, uid, revision, doc, stamp))
+            return {"id": uid, "revision": revision}
 
     def update(self, run):
         run["updated"] = max(now(), run.get("updated", 0) + 1)
@@ -144,6 +207,11 @@ class Store:
                 "events",
                 "trace",
                 "stage_data",
+                "session",
+                "execution_scope",
+                "execution_log",
+                "pending_artifacts",
+                "skill_draft",
                 "pending_output",
                 "pending_reply",
                 "pending_response",

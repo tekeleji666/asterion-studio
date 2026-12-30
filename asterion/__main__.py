@@ -51,6 +51,11 @@ def main():
     run.add_argument(
         "--yes", action="store_true", help="Approve submission without an interactive prompt"
     )
+    run.add_argument(
+        "--allow-execution",
+        action="store_true",
+        help="Explicitly approve a tool-enabled task with --yes",
+    )
     bridge = sub.add_parser("mcp", help="Run the optional stdio bridge to a running workspace")
     bridge.add_argument("--home", type=Path, help="Workspace used by asterion serve")
     shutdown = sub.add_parser("stop", help="Stop this local workspace")
@@ -80,6 +85,7 @@ def main():
                 max_requests=args.max_requests,
                 request_id=args.request_id,
                 yes=args.yes,
+                allow_execution=args.allow_execution,
             )
         except Issue as exc:
             cli.error(str(exc))
@@ -153,6 +159,10 @@ def main():
                 return
             if args.command == "check":
                 prepare_rules(task)
+                if task.execution and task.execution.kind == "ml":
+                    from .training import split
+
+                    split(task)
             if args.command == "pack":
                 blob = export_task(task)
                 with args.output.open("xb") as f:

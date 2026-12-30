@@ -10,9 +10,17 @@
 
 [查看架构图](architecture.md) · [Mermaid 源文件](architecture.mmd) · [原尺寸 PNG](architecture.png)
 
+## 工具与阶段执行
+
+按任务授权调用工具和子任务。编写代码时，成功阶段保存产物，失败阶段带诊断请求修复，最终由程序验收。
+
+![执行、检查和迭代](agent-execution.png)
+
+[查看流程](agent-execution.md) · [Mermaid 源文件](agent-execution.mmd) · [原尺寸 PNG](agent-execution.png)
+
 ## 模型请求时序
 
-选择「迭代复核」后，先请求规划，再逐轮请求生成和复核。图中展示正常完成的路径。若使用「直接生成」，只有生成请求和本机检查。中断后的处理见[恢复规则](../architecture.md#中断后从哪里继续)。
+文本生成选择「迭代复核」后，先请求规划，再逐轮请求生成和复核。图中展示正常完成的路径。若使用「直接生成」，只有生成请求和本机检查。中断后的处理见[恢复规则](../architecture.md#中断后从哪里继续)。
 
 ![任务提交、模型请求、独立验收与版本保存](round-loop.png)
 
@@ -27,5 +35,6 @@
 ```bash
 cd docs/figures
 npx -y @mermaid-js/mermaid-cli@12.2.0 -c mermaid.json -i architecture.mmd -o architecture.png -s 2 --size 1152 -b white
+npx -y @mermaid-js/mermaid-cli@12.2.0 -c mermaid.json -i agent-execution.mmd -o agent-execution.png -s 2 --size 1152 -b white
 npx -y @mermaid-js/mermaid-cli@12.2.0 -c mermaid.json -i round-loop.mmd -o round-loop.png -s 2 --size 1152 -b white
 ```

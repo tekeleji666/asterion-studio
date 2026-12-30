@@ -16,7 +16,22 @@
 | 提交 | `POST /api/runs` | 用户同意后发送预览时的同一任务对象及已确认的请求头。HTTP 202 返回运行 `id` |
 | 查询 | `GET /api/runs/{uid}` | 根据 `status`、`candidate_round` 和对应版本的 `ok` 决定能否取用 `output` |
 
-导入、预览、读取配置和查询结果都不会请求模型。**提交后会向所选服务商发送任务和材料，可能产生费用。** 直接生成最多请求一次。迭代模式包含一次规划和每轮各一次生成、复核，后续请求还会带入所需的历史结果和反馈。
+导入、预览、读取配置和查询结果都不会请求模型。**提交后会向所选服务商发送任务和材料，可能产生费用。** 纯文本直接生成最多请求一次。普通文本迭代包含一次规划和每轮各一次生成、复核，后续请求还会带入所需的历史结果和反馈。
+
+### 高级执行接口
+
+含 `execution` 的任务只接受 API 引擎。先预览，再展示 `scope` 中的外部工具、获准经验和旧版技能，连同任务中的权限、接口和预算交由用户确认。将相同预览的 `scope.digest` 放在 `X-Execution-Approval` 请求头中。这个摘要用来绑定用户确认的范围，不提供身份认证。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /api/execution/tools` | 读取工作区登记的外部工具别名及目的地，不启动外部进程 |
+| `POST /api/execution/probe` | 运行短小的固定隔离检查，不请求模型 |
+| `POST /api/preview` | 预览首条消息、最大调用次数，以及适用时的授权范围和训练划分 |
+| `GET /api/runs/{id}/preview` | 继续或修订时读取原任务的授权快照与初始提示，`remaining_calls` 为从检查点继续的请求上限 |
+| `GET /api/runs/{id}/artifacts/{round}` | 下载第 `round` 轮成品、源码、工作文件和清单，轮次从 1 开始 |
+| `GET /api/skills/{id}/history` | 按新到旧的顺序查看自动生成的技能版本 |
+
+提交、继续与修订都需要核对模型和授权头。确认后经验或外部注册信息变更可能导致 409。不要在收到冲突后直接自动确认新范围。参阅[执行规则和预算](execution.md)。
 
 ### 提交与取回成品
 
@@ -56,12 +71,16 @@ def submit(client, source):
     if task["mode"] == "review":
         print("规划模型", headers["X-Plan-Model"], "复核模型", headers["X-Review-Model"])
     print("首个请求", json.dumps(preview, ensure_ascii=False, indent=2))
-    print(f"将发送任务和 {len(task['files'])} 份材料，最多请求模型 {preview['max_calls']} 次。")
+    if "scope" in preview:
+        print("请核对执行方式、文件、子任务及外部工具权限", task["execution"])
+    print(f"请核对发送范围。最多请求模型 {preview['max_calls']} 次。")
     if not sys.stdin.isatty():
         raise SystemExit("请在交互式终端中确认提交。")
     if input("服务商可能计费，输入 SEND 确认提交，其他输入取消。").strip() != "SEND":
         raise SystemExit("已取消，未提交任务。")
 
+    if preview.get("scope"):
+        headers["X-Execution-Approval"] = preview["scope"]["digest"]
     uid = secrets.token_hex(16)
     headers["Idempotency-Key"] = uid
     print(f"运行标识 {uid}，可单独查询 python send_task.py --read {uid}", flush=True)
@@ -166,6 +185,9 @@ def inspect_result(instructions, output, **rules):
 | `asterion/iteration.py` | 按验收结论、目标、累计改进与预算做继续或停止的决定 |
 | `asterion/workflow.py` | 请求构造、校验、反馈、轮次推进与版本优先级 |
 | `asterion/extensions.py`、`asterion/verification.py` | 可信插件、阶段缓存、事实复算和局部修复 |
+| `asterion/runtime.py`、`asterion/actions.py`、`asterion/tool_protocol.py` | 执行状态、工具与子智能体、函数消息 |
+| `asterion/execution_scope.py`、`asterion/mcp_tools.py` | 授权范围与 MCP 客户端 |
+| `asterion/isolation.py`、`asterion/_jail.py`、`asterion/training.py`、`asterion/studio_ml.py` | 代码执行、训练与指标验证 |
 | `asterion/evolution.py`、`asterion/roles.py`、`asterion/memory.py` | 参考版本选择、工具权限、经验检索 |
 | `asterion/bridge.py`、`asterion/sharing.py` | 可选 MCP 进程和单次运行授权 |
 | `asterion/model.py` | 服务地址校验、会话密钥、协议适配与错误处理 |
@@ -194,8 +216,10 @@ python -m build --wheel
 ```bash
 python -m pip install -e ".[browser]"
 python -m playwright install chromium
-python -m pytest -q tests/browser_api.py tests/browser_smoke.py tests/browser_iteration.py tests/browser_adaptive.py
+python -m pytest -q tests/browser_api.py tests/browser_smoke.py tests/browser_iteration.py tests/browser_adaptive.py tests/browser_execution.py
 ```
+
+要实跑隔离执行测试，设置 `ASTERION_TEST_ISOLATION=1`，需要 Linux 普通用户环境或 WSL2。安装 `mcp` 可选依赖并设置 `ASTERION_TEST_MCP=1` 可额外实跑外部工具客户端测试。完整测试命令为 `python -m pytest -q -o "python_files=test_*.py browser_*.py" tests`。接口测试使用内存传输和临时凭据，不发送真实模型请求。
 
 已安装 Chrome 时，可在运行浏览器测试前设置 `ASTERION_TEST_BROWSER=chrome`，跳过下载 Chromium。使用 PowerShell 时执行 `$env:ASTERION_TEST_BROWSER = "chrome"`。
 
@@ -204,6 +228,10 @@ python -m pytest -q tests/browser_api.py tests/browser_smoke.py tests/browser_it
 ```bash
 python -m pytest -q -o "python_files=test_*.py browser_*.py" tests
 ```
+
+### 验证工具与迭代能否一起工作
+
+配置好上面的两个可选测试开关后，运行 `python -m pytest -q tests/test_execution.py -k one_run_through`。测试使用临时工作区和离线模型协议数据。真实的 MCP 服务与 Shell、Python 进程在同一任务中工作。测试覆盖只读委派、阶段报错、局部修复、程序驳回错误版本、下一轮源码复用与修改、自动停机、技能写入和 ZIP 内容核对。接口报文用于验证调度逻辑，不能据此推算任一线上模型的任务成功率。
 
 ## 版本对比
 

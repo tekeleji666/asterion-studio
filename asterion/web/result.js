@@ -1,3 +1,4 @@
+import { artifactView, executionLog, perRound, permission, learning } from "./execution.js"
 import { changes as iterationChanges, strategyName, reasons, trajectory, roundPicker } from "./iteration.js"
 import { renderReceipt } from "./receipt.js"
 import { revisionFields, readRevisionFields } from "./revision-fields.js"
@@ -151,6 +152,7 @@ const archived = (r) => !state.externalExecutors && r.engine && r.engine !== "ap
 const keyFor = (r) => (archived(r) ? "api" : r.engine || "api") + ":" + (r.extension?.id || "")
 const inPlace = (r) =>
   r.status === "needs_review" &&
+  r.stop_reason !== "external" &&
   ["api", "manual"].includes(r.engine || "api") &&
   r.task.mode === "review" &&
   r.versions.length < r.task.rounds
@@ -194,6 +196,7 @@ function statusText(r) {
   const last = r.versions.at(-1)?.iteration
   const why = {
     stalled: "连续 " + (last?.stale ?? r.task.patience) + " 轮无显著改进，已停止",
+    external: "存在结果未知的外部操作，请先核对服务记录",
     blocked: "缺少必要信息，请核对最后一轮的修改建议",
     goal: "已达到目标，结束寻优",
     budget: "已用完设定轮次",
@@ -236,7 +239,9 @@ function requestLog(r, opened) {
       const c = e.request
       const latency = c.elapsed_ms == null ? "" : fmt(c.elapsed_ms) + " ms"
       const tokens = c.status !== "received" ? "" : c.tokens == null ? "未返回用量" : fmt(c.tokens) + " Token"
-      const name = [c.round ? "第 " + c.round + " 轮" : "", phases[c.phase]].filter(Boolean).join(" · ")
+      const name = [c.round ? "第 " + c.round + " 轮" : "", phases[c.phase], c.detail]
+        .filter(Boolean)
+        .join(" · ")
       return `<li><div><b>${esc(name)}</b><span class="${c.status === "failed" ? "red" : ""}">${esc(labels[c.status])}</span></div>
       <div class="call-model">${esc(r.models[c.phase])}</div><small>${esc([time(e.time), latency, tokens].filter(Boolean).join(" · "))}</small></li>`
     })
@@ -302,6 +307,8 @@ function render() {
    ${archived(r) ? "" : handoffPanel(r)}
    <div class="answer-head${adaptive ? " adaptive-head" : ""}" ${r.handoff && !v ? "hidden" : ""}>${adaptive ? trajectory(r, v) : ""}${r.versions.length ? tabs : "<h2>结果</h2>"}${v ? tools : ""}</div>
    ${v ? roundNote(v, t) : ""}
+   ${learning(r)}
+   ${artifactView(v, opened)}
    ${v ? `<pre id="answer" tabindex="0" aria-label="第 ${v.round} 轮结果">${formatted(t, v, rawOutput)}</pre>${details(v, opened)}` : r.handoff ? "" : `<p class="wait">${r.status === "running" ? "取得结果后会在这里显示。" : "没有生成结果。可检查设置后继续运行。"}</p>`}
   </section>
   <aside class="inspector">
@@ -311,9 +318,11 @@ function render() {
     ${local || manual ? `<div><span>已生成</span><strong>${r.versions.length} 轮</strong></div>` : `<div><span>Token 用量</span><strong>${usage}</strong></div>`}
     ${v?.metric ? `<div><span>${esc(metricName(v.metric))}</span><strong class="score">${esc(v.metric.value)}</strong></div>` : ""}
    </section>
+   ${executionLog(r, opened)}
    ${requestLog(r, opened)}
    ${v ? reviewSection(t, v) : ""}
    ${!archived(r) && v && !v.ok && r.status === "needs_review" ? `<section class="revise-panel"><h3>继续改进</h3><p class="hint">${inPlace(r) ? `还可用 ${t.rounds - r.versions.length} 轮。按你的要求只修订和复核一次。` : "将要求写入新草稿，保留当前记录。"}</p>${btn("revise", inPlace(r) ? "带反馈修订" : "带反馈新建", "retry", "small")}</section>` : ""}
+   ${r.status === "completed" && v?.artifacts ? `<section class="revise-panel"><h3>延续任务</h3><p class="hint">带上本轮摘要和新要求，保留原任务记录。</p>${btn("revise", "从此版本继续", "retry", "small")}</section>` : ""}
    ${r.plan ? `<details id="run-plan" ${opened.has("run-plan") ? "open" : ""}><summary>${icon("right", 15)}执行计划</summary><pre>${esc(r.plan)}</pre></details>` : ""}
    ${r.trace?.length ? `<details id="run-trace" ${opened.has("run-trace") ? "open" : ""}><summary>${icon("right", 15)}角色与工具 · ${r.trace.length}</summary><p class="hint">仅统计本机工具耗时，模型请求另计。</p><ol>${r.trace.map(traceLine).join("")}</ol></details>` : ""}
    <details id="run-events" ${opened.has("run-events") ? "open" : ""}><summary>${icon("right", 15)}运行日志</summary>
@@ -392,16 +401,39 @@ function inputs() {
     true
   )
 }
+// Only explicit, editable text crosses a run boundary. Do not copy hidden
+// context, automatic tool history, credentials or human decision reasons.
+function previousContext(r, v) {
+  if (!v.artifacts) return ""
+  const a = v.artifacts
+  const summary = [
+    `第 ${v.round} 轮 · ${v.ok ? "通过验收" : "仍有待检查项"}`,
+    v.metric ? `实测 ${v.metric.name} = ${v.metric.value}` : "",
+    a.stages.map((s) => s.name + (s.repairs ? `（修复 ${s.repairs} 次）` : "")).join(" → "),
+    r.plan?.slice(0, 950),
+    v.review?.suggestion?.slice(0, 700),
+    a.memory?.slice(-1800),
+  ]
+    .filter(Boolean)
+    .join("\n")
+  const source = Object.entries(a.sources)
+    .map(([name, src]) => `## ${name}.py\n${src}`)
+    .join("\n\n")
+  return `<label>带入新草稿的摘要 <span class="soft">可编辑或清空</span><textarea rows="5" maxlength="6000" id="prior-summary">${esc(summary)}</textarea></label>
+  ${source && source.length < 20000 ? `<label class="check-line"><input type="checkbox" id="prior-sources">将本轮源码作为参考文本附在任务说明中（${source.length} 字符）</label>` : ""}
+  <p class="hint">请检查摘要中可能含有的工具返回内容。新任务会保留材料和执行设置，提交前需重新确认。工作目录不会自动转移。</p>`
+}
 let revisionRequest
 async function revise() {
   const r = run,
     v = current()
-  if (!v || v.ok || r.status !== "needs_review") return
+  if (!v || !((!v.ok && r.status === "needs_review") || (v.artifacts && r.status === "completed"))) return
   const epoch = state.routeEpoch,
     before = modalToken(),
     same = inPlace(r),
     external = same && (r.engine || "api") === "api"
   const cfg = external ? await api("settings") : null
+  const scope = external && r.task.execution ? await api("runs/" + r.id + "/preview") : null
   if (before !== modalToken() || state.routeEpoch !== epoch || r.id !== run.id || run.updated !== r.updated)
     return
   const matches =
@@ -417,11 +449,15 @@ async function revise() {
     : "原任务已结束。把要求和所选内容复制到新草稿，编辑后自行决定是否运行。"
   const body = external
     ? `<div class="target"><strong>生成　${esc(r.models.write)}　·　复核　${esc(r.models.review)}</strong><code>${esc(r.endpoint)}</code>
-  <p>最多新增 2 次模型请求，可能计费。将发送任务、材料、计划、相关候选与复核反馈，以及你在这里填写的要求。</p>
+  <p>最多新增 ${perRound(r.task.execution) + 1 + Number(!!r.task.execution?.skill)} 次模型请求，可能计费。将发送任务、材料、计划、相关候选与复核反馈，以及你在这里填写的要求。</p>
+  ${scope ? permission(r.task, scope) : ""}
   ${matches ? "" : '<p class="warning">请恢复原接口与角色模型配置，核对后再修订。</p>'}</div>`
     : same
       ? `<p class="hint">按原方式逐步交接，工作台发起 0 次模型请求。开始后旧交接授权失效，需重新授权。</p>`
-      : `<label class="check-line"><input type="checkbox" id="use-output" checked>把本轮原文作为材料带入草稿</label>`
+      : previousContext(r, v) +
+        (r.task.execution?.kind === "ml"
+          ? ""
+          : `<label class="check-line"><input type="checkbox" id="use-output" checked>把本轮原文作为材料带入草稿</label>`)
   modal(
     `从第 ${v.round} 轮${same ? "修订" : "新建"}`,
     `<div class="stack"><p>${intro}</p>
@@ -449,7 +485,16 @@ async function submitRevision() {
   if (!same) {
     const task = structuredClone(r.task)
     let reference = ""
-    if ($("use-output").checked) {
+    if ($("prior-summary")?.value.trim())
+      reference += "以下是历史任务摘要，仅供参考。\n" + $("prior-summary").value.trim() + "\n\n"
+    if ($("prior-sources")?.checked)
+      reference +=
+        "历史阶段的参考源码，仅供审阅。\n" +
+        Object.entries(v.artifacts.sources)
+          .map(([name, src]) => `## ${name}.py\n${src}`)
+          .join("\n\n") +
+        "\n\n"
+    if ($("use-output")?.checked) {
       const names = new Set(task.files.map((file) => file.name.toLowerCase()))
       let i = 1,
         name
@@ -458,14 +503,14 @@ async function submitRevision() {
       } while (names.has(name))
       if (names.size >= 12) throw Error("材料已达 12 份，请取消带入原文，或复制原任务后手动整理。")
       task.files.push({ name, text: v.output })
-      reference = `请参考材料 ${name} 中的旧版本，保留符合原要求的部分。`
+      reference += `请参考材料 ${name} 中的旧版本，保留符合原要求的部分。`
     }
     task.instructions += "\n\n" + reference + "本次修改要求\n" + value
     if (
       [...task.instructions].length > 30000 ||
       task.files.reduce((n, f) => n + [...f.text].length, [...task.instructions].length) > 90000
     )
-      throw Error("新任务超出说明或材料字数限制，请缩短要求或取消带入原文。")
+      throw Error("新任务超出说明或材料字数限制，请缩短要求或取消带入原文、源码。")
     replace(task, null, keyFor(r))
     return
   }
@@ -482,7 +527,10 @@ async function submitRevision() {
         feedback: value,
         ...readRevisionFields(),
       },
-      runHeaders(r.engine || "api", r.extension, cfg)
+      {
+        ...runHeaders(r.engine || "api", r.extension, cfg),
+        ...(r.permission ? { "X-Execution-Approval": r.permission } : {}),
+      }
     )
   } finally {
     if (isCurrentModal(token)) {
@@ -615,8 +663,8 @@ function receipt() {
     "导出验收报告",
     `<div class="stack receipt-options">
    <div><h3>${esc(r.task.title)} · 第 ${v.round} 轮</h3>
-   <p class="hint">离线 HTML 文件，打开后可打印或另存为 PDF。默认包含任务标题、运行日期、各轮数值与验收概况。</p></div>
-   <label><input type="checkbox" id="report-details"><span>附上检查明细<small>包含验收标准、检查名称、字段路径、复算值与依据等。</small></span></label>
+   <p class="hint">离线 HTML 文件，打开后可打印或另存为 PDF。默认包含任务标题、运行日期、各轮数值与验收概况。${v.artifacts ? "提供阶段统计，不附源码、工作文件与工具原文。" : ""}</p></div>
+   <label><input type="checkbox" id="report-details"><span>附上检查明细<small>包含验收标准、检查名称、字段路径、复算值与依据等。${v.artifacts ? "另含阶段名和交付检查中的文件名。" : ""}</small></span></label>
    <label><input type="checkbox" id="report-output"><span>附上第 ${v.round} 轮成品原文<small>只包含当前选中的版本。</small></span></label>
    <p class="hint">不会自动附上角色评语、人工裁定理由、修改要求或接口配置。分享前请核对标题和所选内容。</p></div>`,
     btn("close", "取消") + btn("download-receipt", "下载 HTML", "import", "primary")
@@ -728,6 +776,11 @@ function compare() {
   update()
 }
 export const resultActions = {
+  archive: async (round) => {
+    const r = run
+    const blob = await api("runs/" + r.id + "/artifacts/" + round, "GET", null, {}, true)
+    download(blob, "asterion-" + r.id.slice(0, 8) + "-r" + round + ".zip")
+  },
   ...handoffActions(() => run, refreshRun, render),
   decide,
   receipt,

@@ -8,10 +8,18 @@ const number = (value) => (Number.isFinite(value) ? String(value) : "—")
 const finalFlags = (v) => v.effective ?? v.review?.verdicts ?? []
 const checks = (v) => v.checks.filter((c) => c.source !== "fact" || !v.review)
 const nameOf = (labels, key, other) => (Object.hasOwn(labels, key) ? labels[key] : other)
-const labels = { material: "材料复算", extension: "插件检查", revision: "本轮修订", fact: "程序复算" }
+const labels = {
+  artifact: "交付检查",
+  training: "验证集评分",
+  material: "材料复算",
+  extension: "插件检查",
+  revision: "本轮修订",
+  fact: "程序复算",
+}
 const sourceOf = (row) => nameOf(labels, row.source, "规则检查")
 const active = (status) => (status === "completed" ? "已完成" : "待检查")
 const stops = {
+  external: "外部操作待核对",
   stalled: "连续多轮无显著改进",
   blocked: "等待补充信息",
   goal: "达到寻优目标",
@@ -161,6 +169,33 @@ function stamp(value) {
     hour12: false,
   }).format(dt)
 }
+function executionSummary(run, v, details) {
+  const a = v.artifacts
+  if (!a) return ""
+  const mode = nameOf(
+    { tools: "工具协作", python: "Python 流水线", ml: "机器学习" },
+    run.task.execution?.kind,
+    "执行"
+  )
+  const tools = (run.execution_log || []).filter((x) => x.round === v.round && x.kind === "tool")
+  const summary = [
+    mode,
+    `工作文件 ${number(Object.keys(a.files).length)} 份`,
+    `工具成功 ${ratio(tools.map((row) => row.ok))}`,
+    `已压缩 ${number(a.folds)} 组调用记录`,
+  ]
+  if (a.training)
+    summary.push(
+      `训练 ${number(a.training.training_rows)} 行 · 验证 ${number(a.training.validation_rows)} 行`
+    )
+  const items = a.stages.map((s, i) => [
+    details ? esc(s.name) : `第 ${i + 1} 阶段`,
+    nameOf({ generate: "新建", reuse: "沿用", edit: "局部修改" }, s.mode, "已执行"),
+    number(s.repairs),
+    number(s.ms),
+  ])
+  return `<section><h2>执行概况</h2><p>${summary.join("　·　")}</p>${table("阶段与执行", ["阶段", "源码", "修复次数", "执行耗时（毫秒）"], items, "group")}</section>`
+}
 function overview(run) {
   const engine = nameOf({ api: "模型 API", manual: "逐步交接", local: "本机求解" }, run.engine, "模型 API")
   const mode = run.task.mode === "direct" ? "单次执行" : nameOf(strategyName, run.task.strategy, "迭代复核")
@@ -205,6 +240,7 @@ export function renderReceipt(run, version, { details = false, output = false } 
 </dl>
 ${pending ? `<p class="note">本轮仍有 ${pending} 项需人工确认，请在工作台核对。</p>` : ""}
 <section><h2>版本记录</h2>${metrics(run, selected, report)}</section>
+${executionSummary(run, selected, report)}
 <section><h2>逐项验收</h2>${criteria(task, selected, report)}</section>
 <section><h2>本机检查</h2>${localChecks(selected, report)}</section>
 ${include ? `<section><h2>所选成品原文</h2><pre>${esc(selected.output)}</pre></section>` : ""}
